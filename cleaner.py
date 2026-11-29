@@ -229,6 +229,44 @@ def _remove_empty_folder(path: str) -> bool:
     return True
 
 
+def _move_to_trash(path: str) -> str:
+    """send2trash's own Foundation call, keeping where the item landed."""
+    from Foundation import NSURL, NSFileManager
+
+    ok, url, error = NSFileManager.defaultManager().trashItemAtURL_resultingItemURL_error_(
+        NSURL.fileURLWithPath_(path), None, None)
+    if not ok:
+        raise OSError(error.localizedFailureReason())
+    return str(url.path())
+
+
+def _bin_unchanged_tree(path: str, expected: str, permanent: bool) -> bool:
+    """Move a fingerprinted tree to the Trash, then check what actually went.
+
+    Mail can be delivered between the last check and the move. After the move
+    nothing more can arrive by this path, so a reading taken then covers the
+    gap. A tree that differs, or cannot be read, is put back: False. Permanent
+    deletion happens only to a tree that passed, from where it landed.
+    """
+    binned = _move_to_trash(path)
+    try:
+        unchanged = tree_state(binned) == expected
+    except OSError:
+        unchanged = False
+    if not unchanged:
+        try:
+            # An empty folder made at `path` since is replaced, which loses nothing and
+            # puts the mail back; anything holding content makes this refuse.
+            os.rename(binned, path)
+        except OSError as e:
+            raise OSError("changed while being moved and could not be put back; "
+                          f"it is in the Trash at {binned}") from e
+        return False
+    if permanent:
+        shutil.rmtree(binned)
+    return True
+
+
 def clean_items(items: list[dict], permanent: bool = False,
                 trash_retention_days: int = DEFAULT_TRASH_RETENTION_DAYS) -> CleanResult:
     result = CleanResult()
@@ -264,7 +302,13 @@ def clean_items(items: list[dict], permanent: bool = False,
                     result.skipped += 1
                     result.changed_paths.append(path)
                 continue
-            if permanent:
+            expected = (item.get("meta") or {}).get("tree_state")
+            if expected is not None:
+                if not _bin_unchanged_tree(path, expected, permanent):
+                    result.skipped += 1
+                    result.changed_paths.append(path)
+                    continue
+            elif permanent:
                 if os.path.isdir(path):
                     shutil.rmtree(path)
                 else:

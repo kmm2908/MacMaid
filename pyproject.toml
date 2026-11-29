@@ -11,6 +11,7 @@ dependencies = [
     "rich>=13.0.0",
     "questionary>=2.0.0",
     "send2trash>=1.8.0",
+    'pyobjc-framework-Cocoa>=9.0; sys_platform == "darwin"',
     "flask>=3.0.0",
 ]
 

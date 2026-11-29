@@ -131,10 +131,9 @@ def test_mail_and_backup_folders_changed_since_the_scan_are_left_alone(
     elif change == "add deep file":
         (deep / "new.bin").write_bytes(b"y")
 
-    with patch("cleaner.send2trash") as trash:
-        result = cleaner.clean_items(items)
+    result = cleaner.clean_items(items)
 
-    assert trash.called is (change is None)
+    assert os.path.exists(items[0]["path"]) is (change is not None)
     assert result.changed_paths == ([] if change is None else [items[0]["path"]])
 
 

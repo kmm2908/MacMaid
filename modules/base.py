@@ -132,9 +132,12 @@ def _tree_digest(path: str) -> str:
 
     def add(full: str) -> None:
         info = os.lstat(full)
+        # Moving a folder changes its own change time (not that of anything inside),
+        # and the cleaner compares this again after the move.
+        changed_ns = 0 if full == path else info.st_ctime_ns
         digest.update(b"%s\0%d %d %d %d %d\0" % (
             os.fsencode(os.path.relpath(full, path)), info.st_mode, info.st_size,
-            info.st_mtime_ns, info.st_ctime_ns, info.st_ino))
+            info.st_mtime_ns, changed_ns, info.st_ino))
 
     add(path)
     for dirpath, dirnames, filenames in os.walk(path, onerror=_raise):
@@ -150,8 +153,11 @@ def tree_state(path: str) -> str:
     The newest mtime alone misses any change made behind a future-dated file. The
     change time is included because a rewrite can put the old mtime back.
     Read twice: one walk misses what arrives in a folder it has already passed.
-    Raises OSError if anything cannot be read, or the two readings differ.
+    Raises OSError if anything cannot be read, or the two readings differ, or the
+    folder is a link: moving that would leave everything it points to where it is.
     """
+    if os.path.islink(path):
+        raise OSError(f"is a link, not the folder itself: {path}")
     first = _tree_digest(path)
     if _tree_digest(path) != first:
         raise OSError(f"changed while being read: {path}")

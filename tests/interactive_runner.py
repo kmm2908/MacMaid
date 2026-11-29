@@ -30,12 +30,12 @@ thermal._has_passwordless_sudo = lambda: False
 main.cleaner_mod.ERROR_LOG_PATH = main.Path(ROOT) / "error.log"
 
 
-def _fake_send2trash(path: str) -> None:
+def _fake_send2trash(path: str) -> str:
     if os.path.basename(path).startswith("locked"):
         raise OSError("Operation not permitted")
     binned = os.path.join(ROOT, "binned")
     os.makedirs(binned, exist_ok=True)
-    shutil.move(path, os.path.join(binned, os.path.basename(path)))
+    return shutil.move(path, os.path.join(binned, os.path.basename(path)))
 
 
 _real_clean_items = cleaner.clean_items
@@ -47,7 +47,7 @@ def _clean_inside_fixture_only(items, **kwargs):
     return _real_clean_items(items, **kwargs)
 
 
-cleaner.send2trash = _fake_send2trash
+cleaner.send2trash = cleaner._move_to_trash = _fake_send2trash
 cleaner.clean_items = _clean_inside_fixture_only
 sys.argv = ["main.py", "--terminal", *sys.argv[1:]]
 main.main()

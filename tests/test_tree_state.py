@@ -3,8 +3,12 @@ import json
 import os
 from unittest.mock import patch
 
+import pytest
+
 import cleaner
 from modules import ios_backups, mail
+
+REAL_MOVE = cleaner._move_to_trash  # taken before conftest swaps in a throwaway Trash
 
 FUTURE = 1_900_000_000  # 2030: the newest mtime in the tree, whatever happens later
 PAST = 1_700_000_000
@@ -27,7 +31,7 @@ def _scanned_item(root):
 
 
 def _clean(item):
-    with patch("cleaner.send2trash") as bin_it:
+    with patch("cleaner._move_to_trash", wraps=cleaner._move_to_trash) as bin_it:
         return cleaner.clean_items([item]), bin_it
 
 
@@ -141,3 +145,116 @@ def test_a_file_added_to_a_folder_already_read_is_not_missed(tmp_path):
     assert added
     bin_it.assert_not_called()
     assert result.changed_paths == [str(root)]
+
+
+def test_mail_delivered_between_the_last_check_and_the_move_is_not_taken(tmp_path, monkeypatch):
+    root = _mail_with_a_future_dated_file(tmp_path)
+    item = _scanned_item(root)
+    binned = tmp_path / "binned"
+
+    def deliver_then_move(path):
+        (root / "V10" / "new.emlx").write_bytes(b"new mail")
+        os.rename(path, binned)
+        return str(binned)
+
+    monkeypatch.setattr(cleaner, "_move_to_trash", deliver_then_move)
+    result = cleaner.clean_items([item])
+
+    assert (root / "V10" / "new.emlx").read_bytes() == b"new mail"
+    assert not binned.exists()
+    assert (result.moved, result.bytes_freed, result.changed_paths) == (0, 0, [str(root)])
+
+
+def test_a_tree_that_cannot_be_put_back_says_where_it_is(tmp_path, monkeypatch):
+    root = _mail_with_a_future_dated_file(tmp_path)
+    item = _scanned_item(root)
+    binned = tmp_path / "binned"
+
+    def deliver_move_and_recreate(path):
+        (root / "V10" / "new.emlx").write_bytes(b"new mail")
+        os.rename(path, binned)
+        (root / "fresh").mkdir(parents=True)  # the mail service made a new folder
+        return str(binned)
+
+    monkeypatch.setattr(cleaner, "_move_to_trash", deliver_move_and_recreate)
+    result = cleaner.clean_items([item])
+
+    assert (binned / "V10" / "new.emlx").exists() and (root / "fresh").exists()
+    assert (result.moved, result.errors) == (0, 1)
+    assert str(binned) in result.error_paths[0][1]
+
+
+@pytest.mark.parametrize("arrives", [False, True])
+def test_permanent_deletion_only_takes_a_tree_that_passed_after_the_move(
+        tmp_path, monkeypatch, tree_trash, arrives):
+    root = _mail_with_a_future_dated_file(tmp_path)
+    item = _scanned_item(root)
+    move = cleaner._move_to_trash
+
+    def maybe_deliver_then_move(path):
+        if arrives:
+            (root / "V10" / "new.emlx").write_bytes(b"new mail")
+        return move(path)
+
+    monkeypatch.setattr(cleaner, "_move_to_trash", maybe_deliver_then_move)
+    result = cleaner.clean_items([item], permanent=True)
+
+    assert root.exists() is arrives
+    assert list(tree_trash.iterdir()) == []
+    assert result.moved == (0 if arrives else 1)
+
+
+def test_a_refused_move_is_an_error(tmp_path):
+    with pytest.raises(OSError):
+        REAL_MOVE(str(tmp_path / "not there"))
+
+
+def _move_after(tmp_path, monkeypatch, then):
+    """Clean a scanned mail folder, running `then(root, binned)` as it is moved."""
+    root = _mail_with_a_future_dated_file(tmp_path)
+    item = _scanned_item(root)
+    binned = tmp_path / "binned"
+
+    def move(path):
+        os.rename(path, binned)
+        then(root, binned)
+        return str(binned)
+
+    monkeypatch.setattr(cleaner, "_move_to_trash", move)
+    return root, binned, cleaner.clean_items([item])
+
+
+def test_a_tree_unreadable_after_the_move_is_put_back(tmp_path, monkeypatch):
+    root, binned, result = _move_after(
+        tmp_path, monkeypatch, lambda root, binned: (binned / "V10").chmod(0))
+    (root / "V10").chmod(0o755)
+
+    assert not binned.exists()
+    assert result.changed_paths == [str(root)]
+
+
+@pytest.mark.parametrize("holds_something", [False, True])
+def test_put_back_replaces_an_empty_new_folder_but_never_one_with_content(
+        tmp_path, monkeypatch, holds_something):
+    def deliver_and_recreate(root, binned):
+        (binned / "V10" / "new.emlx").write_bytes(b"new mail")
+        root.mkdir()
+        if holds_something:
+            (root / "fresh.db").write_bytes(b"made since")
+
+    root, binned, result = _move_after(tmp_path, monkeypatch, deliver_and_recreate)
+
+    assert binned.exists() is holds_something
+    assert (root / "V10" / "new.emlx").exists() is not holds_something
+    assert (root / "fresh.db").exists() is holds_something
+    assert result.errors == int(holds_something)
+
+
+def test_a_mail_folder_that_is_only_a_link_is_not_offered(tmp_path):
+    root = _mail_with_a_future_dated_file(tmp_path)
+    link = tmp_path / "link"
+    link.symlink_to(root)
+    with patch.object(mail, "MAIL_DIR", str(link)):
+        result = mail.scan()
+
+    assert result["items"] == []

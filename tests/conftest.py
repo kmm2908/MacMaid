@@ -13,6 +13,20 @@ def _error_log_in_tmp(tmp_path_factory, monkeypatch):
     monkeypatch.setattr(cleaner, "ERROR_LOG_PATH", tmp_path_factory.mktemp("log") / "error.log")
 
 
+@pytest.fixture(autouse=True)
+def tree_trash(tmp_path_factory, monkeypatch):
+    """A fingerprinted tree goes to a throwaway Trash, never the developer's."""
+    bin_dir = tmp_path_factory.mktemp("trash")
+
+    def move(path: str) -> str:
+        landed = str(bin_dir / os.path.basename(path))
+        os.rename(path, landed)
+        return landed
+
+    monkeypatch.setattr(cleaner, "_move_to_trash", move)
+    return bin_dir
+
+
 @pytest.fixture
 def binned_when_modified(monkeypatch):
     """Backdating mtime also backdates when the entry reached the Trash."""
