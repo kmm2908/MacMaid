@@ -99,6 +99,9 @@ def build_summary_text(result: CleanResult) -> str:
     if result.errors:
         lines.append(f"Errors: {result.errors} item(s) could not be removed "
                      f"(details in ~/Library/Logs/mac-maid-error.log)")
+    if result.kept_paths:
+        lines.append(f"Not deleted permanently: {len(result.kept_paths)} mail or backup folder(s) "
+                     f"went to the Trash instead")
     if result.moved > 0:
         lines.append("Files moved to Trash — review before emptying.")
     return "\n".join(lines)

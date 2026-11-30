@@ -254,10 +254,10 @@ def test_a_file_moved_in_one_review_step_is_not_offered_again_in_a_later_one():
     assert total.moved_paths == ["/d/old.dmg", "/d/other.dmg"]
 
 
-@pytest.mark.parametrize("permanent, words", [(False, "Move your WHOLE mail folder"),
-                                              (True, "Permanently delete your WHOLE mail folder")])
-def test_the_terminal_review_names_the_whole_mail_folder_before_moving_it(permanent, words, capsys):
+@pytest.mark.parametrize("permanent", [False, True])
+def test_the_terminal_review_names_the_whole_mail_folder_before_moving_it(permanent, capsys):
     results = [_review_result("Mail Store", ["/Users/x/Library/Mail"])]
+    results[0]["items"][0]["meta"] = {"tree_state": "abc"}  # as a scan records it
     asked = []
 
     def confirm(question, default):
@@ -270,9 +270,12 @@ def test_the_terminal_review_names_the_whole_mail_folder_before_moving_it(perman
         main.interactive_mode(results, permanent=permanent)
 
     item_question, default = asked[1]
-    assert words in item_question and default is False
+    # even under --permanent: the cleaner never deletes this folder outright
+    assert "Move your WHOLE mail folder to the Trash" in item_question and default is False
     cleaned.assert_not_called()
-    assert "Mail kept only on this Mac would be lost" in capsys.readouterr().out
+    screen = capsys.readouterr().out
+    assert "Mail kept only on this Mac would be lost" in screen
+    assert ("not deleted now: it goes to the Trash" in screen) is permanent
 
 
 def test_other_review_items_get_no_mail_warning(capsys):
@@ -282,3 +285,20 @@ def test_other_review_items_get_no_mail_warning(capsys):
         main.interactive_mode(results, permanent=False)
     assert "WHOLE mail" not in capsys.readouterr().out
     assert "WHOLE mail" not in str(confirm.call_args_list)
+
+
+def test_the_terminal_total_and_summary_say_what_stayed_in_the_trash():
+    import cleaner
+    results = [_review_result("iOS Backups", ["/b/one"])]
+
+    def clean(items, **kw):
+        return cleaner.CleanResult(moved=1, moved_paths=["/b/one"], kept_paths=["/b/one"])
+
+    with patch("main._confirm", return_value=True), patch("main.reporter.print_item_detail"), \
+         patch("main.cleaner_mod.clean_items", side_effect=clean):
+        total = main.interactive_mode(results, permanent=True)
+
+    assert total.kept_paths == ["/b/one"]
+    assert ("Not deleted permanently: 1 mail or backup folder(s) went to the Trash instead"
+            in main.reporter.build_summary_text(total))
+    assert "Not deleted permanently" not in main.reporter.build_summary_text(cleaner.CleanResult(moved=1))

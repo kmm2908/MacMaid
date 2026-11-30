@@ -25,6 +25,7 @@ class CleanResult:
     moved_paths: list = field(default_factory=list)
     skipped: int = 0
     changed_paths: list = field(default_factory=list)
+    kept_paths: list = field(default_factory=list)  # binned although permanent was asked
 
 
 def log_errors(clean_result: CleanResult) -> None:
@@ -240,13 +241,16 @@ def _move_to_trash(path: str) -> str:
     return str(url.path())
 
 
-def _bin_unchanged_tree(path: str, expected: str, permanent: bool) -> bool:
+def _bin_unchanged_tree(path: str, expected: str) -> bool:
     """Move a fingerprinted tree to the Trash, then check what actually went.
 
     Mail can be delivered between the last check and the move. After the move
     nothing more can arrive by this path, so a reading taken then covers the
-    gap. A tree that differs, or cannot be read, is put back: False. Permanent
-    deletion happens only to a tree that passed, from where it landed.
+    gap. A tree that differs, or cannot be read, is put back: False.
+
+    Not deleted from the Trash by this clean, even under --permanent: a program
+    holding a file open can still write to it after this reading. Emptying old
+    Trash removes it later like anything else binned.
     """
     binned = _move_to_trash(path)
     try:
@@ -256,14 +260,13 @@ def _bin_unchanged_tree(path: str, expected: str, permanent: bool) -> bool:
     if not unchanged:
         try:
             # An empty folder made at `path` since is replaced, which loses nothing and
-            # puts the mail back; anything holding content makes this refuse.
+            # puts the mail back: macOS refuses to create anything in a replaced folder,
+            # even through an open descriptor. One holding content makes this refuse.
             os.rename(binned, path)
         except OSError as e:
             raise OSError("changed while being moved and could not be put back; "
                           f"it is in the Trash at {binned}") from e
         return False
-    if permanent:
-        shutil.rmtree(binned)
     return True
 
 
@@ -304,10 +307,12 @@ def clean_items(items: list[dict], permanent: bool = False,
                 continue
             expected = (item.get("meta") or {}).get("tree_state")
             if expected is not None:
-                if not _bin_unchanged_tree(path, expected, permanent):
+                if not _bin_unchanged_tree(path, expected):
                     result.skipped += 1
                     result.changed_paths.append(path)
                     continue
+                if permanent:
+                    result.kept_paths.append(path)
             elif permanent:
                 if os.path.isdir(path):
                     shutil.rmtree(path)
@@ -316,7 +321,8 @@ def clean_items(items: list[dict], permanent: bool = False,
             else:
                 send2trash(path)
             result.moved += 1
-            result.bytes_freed += item.get("size_bytes", 0)
+            if path not in result.kept_paths:  # asked to be gone, but still on disk
+                result.bytes_freed += item.get("size_bytes", 0)
             result.moved_paths.append(path)
         except Exception as e:
             result.errors += 1

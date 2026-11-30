@@ -185,7 +185,7 @@ def test_a_tree_that_cannot_be_put_back_says_where_it_is(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("arrives", [False, True])
-def test_permanent_deletion_only_takes_a_tree_that_passed_after_the_move(
+def test_permanent_mode_leaves_a_fingerprinted_tree_in_the_trash(
         tmp_path, monkeypatch, tree_trash, arrives):
     root = _mail_with_a_future_dated_file(tmp_path)
     item = _scanned_item(root)
@@ -200,8 +200,35 @@ def test_permanent_deletion_only_takes_a_tree_that_passed_after_the_move(
     result = cleaner.clean_items([item], permanent=True)
 
     assert root.exists() is arrives
-    assert list(tree_trash.iterdir()) == []
+    assert (tree_trash / "Mail" / "V10" / "old.emlx").exists() is not arrives
     assert result.moved == (0 if arrives else 1)
+    assert result.kept_paths == ([] if arrives else [str(root)])
+    assert result.bytes_freed == 0  # it is still on the disk
+
+
+def test_a_tree_moved_to_the_trash_normally_counts_as_before(tmp_path):
+    result = cleaner.clean_items([_scanned_item(_mail_with_a_future_dated_file(tmp_path))])
+
+    assert (result.moved, result.bytes_freed, result.kept_paths) == (1, 200, [])
+
+
+def test_a_write_after_the_last_reading_survives_permanent_mode(tmp_path, monkeypatch, tree_trash):
+    root = _mail_with_a_future_dated_file(tmp_path)
+    item = _scanned_item(root)
+    real_state = cleaner.tree_state
+
+    with open(root / "V10" / "old.emlx", "ab") as held:  # Mail has the file open
+        def read_then_write(path):
+            seen = real_state(path)
+            if path != str(root):  # the reading taken after the move
+                held.write(b"late")
+                held.flush()
+            return seen
+
+        monkeypatch.setattr(cleaner, "tree_state", read_then_write)
+        cleaner.clean_items([item], permanent=True)
+
+    assert (tree_trash / "Mail" / "V10" / "old.emlx").read_bytes().endswith(b"late")
 
 
 def test_a_refused_move_is_an_error(tmp_path):
@@ -258,3 +285,21 @@ def test_a_mail_folder_that_is_only_a_link_is_not_offered(tmp_path):
         result = mail.scan()
 
     assert result["items"] == []
+
+
+def test_nothing_can_be_written_through_a_new_folder_the_put_back_replaced(tmp_path, monkeypatch):
+    """Why put-back may replace an empty folder even while something holds it open."""
+    held = []
+
+    def deliver_recreate_and_hold(root, binned):
+        (binned / "V10" / "new.emlx").write_bytes(b"new mail")
+        root.mkdir()
+        held.append(os.open(root, os.O_RDONLY))
+
+    root, _, _ = _move_after(tmp_path, monkeypatch, deliver_recreate_and_hold)
+    try:
+        with pytest.raises(FileNotFoundError):
+            os.open("late.emlx", os.O_CREAT | os.O_WRONLY, dir_fd=held[0])
+    finally:
+        os.close(held[0])
+    assert (root / "V10" / "new.emlx").read_bytes() == b"new mail"

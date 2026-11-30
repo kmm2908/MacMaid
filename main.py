@@ -141,6 +141,7 @@ def _add_to(total: cleaner_mod.CleanResult, cr: cleaner_mod.CleanResult) -> None
     total.changed_paths.extend(cr.changed_paths)
     total.error_paths.extend(cr.error_paths)
     total.moved_paths.extend(cr.moved_paths)
+    total.kept_paths.extend(cr.kept_paths)
 
 
 def interactive_mode(results: list[dict], permanent: bool) -> cleaner_mod.CleanResult:
@@ -169,10 +170,16 @@ def interactive_mode(results: list[dict], permanent: bool) -> cleaner_mod.CleanR
                 to_clean = []
                 for item in r["items"]:
                     reporter.print_item_detail(item)
-                    question = "  Delete permanently?" if permanent else "  Move to Trash?"
+                    # mail and device backups only ever go to the Trash (cleaner)
+                    keeps = "tree_state" in item["meta"]
+                    permanently = permanent and not keeps
+                    if permanent and keeps:
+                        console.print("  This is not deleted now: it goes to the Trash, and emptying old "
+                                      "Trash removes it later.")
+                    question = "  Delete permanently?" if permanently else "  Move to Trash?"
                     if reviewer.is_whole_mail(r["category"], item):
                         console.print(f"  [bold red]{reviewer.WHOLE_MAIL_WARNING}[/bold red]", emoji=False)
-                        question = ("  Permanently delete your WHOLE mail folder?" if permanent
+                        question = ("  Permanently delete your WHOLE mail folder?" if permanently
                                     else "  Move your WHOLE mail folder to the Trash?")
                     if _confirm(question, default=False):
                         to_clean.append(item)
@@ -322,7 +329,8 @@ def main() -> None:
     parser.add_argument("--modules", nargs="+", help="Run specific modules only")
     parser.add_argument("--terminal", action="store_true", help="Clean in the terminal instead of the browser")
     parser.add_argument("--permanent", action="store_true",
-                        help="Delete permanently instead of Trash (terminal only)")
+                        help="Delete permanently instead of Trash (terminal only; mail and iPhone backups "
+                             "still go to the Trash)")
     parser.add_argument("--no-email", action="store_true", help="Skip email in unattended mode")
     parser.add_argument("--dry-run", action="store_true", help="Scan and report without deleting anything")
     parser.add_argument("--schedule", metavar="HH:MM", help="Install nightly LaunchAgent")

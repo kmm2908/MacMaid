@@ -119,7 +119,7 @@ Shows the last 10 unattended run records (date, items cleaned, bytes freed).
 python main.py --permanent
 ```
 
-Deletes files immediately instead of moving to Trash. Use with care. This always runs in the terminal, since the browser only moves to the Trash.
+Deletes files immediately instead of moving to Trash. Use with care. The mail folder and iPhone backups are the exception: they go to the Trash, where emptying old Trash removes them later like anything else. This always runs in the terminal, since the browser only moves to the Trash.
 
 ## Configuration
 
