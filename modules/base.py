@@ -1,8 +1,10 @@
+import bisect
 import ctypes
 import hashlib
 import os
 import stat
 import struct
+import subprocess
 from typing import Literal
 
 RiskLevel = Literal["safe", "review", "inform-only"]
@@ -189,3 +191,36 @@ def make_result(
         "suggestion": suggestion,
         "action": action,
     }
+
+
+def open_file_names() -> list[str] | None:
+    """Sorted names of every file this user's processes have open (working
+    folders and running programs included), from one `lsof` run. None when it
+    cannot be read: callers treat that as "something may be open".
+
+    A process owned by another user is invisible without root, so a root-owned
+    cache folder can still be in use unseen.
+    """
+    try:
+        run = subprocess.run(["/usr/sbin/lsof", "-n", "-w", "-F", "n"],
+                             capture_output=True, timeout=120)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if run.returncode != 0:  # a partial listing is not an answer
+        return None
+    raw = {line[1:] for line in run.stdout.decode("utf-8", "replace").splitlines()
+           if line.startswith("n/")}
+    names = {os.path.realpath(n) for n in raw}
+    return sorted(names) if names else None
+
+
+def is_in_use(path: str, open_names: list[str] | None) -> bool:
+    """True when `path`, or anything inside it, is open. Unknown counts as open."""
+    if open_names is None:
+        return True
+    real = os.path.realpath(path)
+    i = bisect.bisect_left(open_names, real)
+    if i < len(open_names) and open_names[i] == real:
+        return True
+    j = bisect.bisect_left(open_names, real + "/")
+    return j < len(open_names) and open_names[j].startswith(real + "/")

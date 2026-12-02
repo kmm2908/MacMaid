@@ -55,7 +55,7 @@ def drive(root: Path, answer, *args: str) -> tuple[int, str, list[str]]:
                             stderr=child_fd, env=env, start_new_session=True)
     os.close(child_fd)
     raw, answered_up_to, asked = b"", 0, []
-    deadline = time.time() + 60
+    deadline = time.time() + 180  # each scan runs lsof (1.5-4s, three scanners), slower under load
     try:
         while time.time() < deadline:
             if select.select([main_fd], [], [], 0.3)[0]:

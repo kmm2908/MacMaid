@@ -9,7 +9,7 @@ from pathlib import Path
 from send2trash import send2trash
 
 from modules import dev_junk
-from modules.base import binned_before, tree_state
+from modules.base import binned_before, is_in_use, open_file_names, tree_state
 from modules.downloads import is_protected
 
 DEFAULT_TRASH_RETENTION_DAYS = 7
@@ -276,6 +276,8 @@ def clean_items(items: list[dict], permanent: bool = False,
     planned, dropped = plan_items(items)
     result.skipped = dropped
     recheck_budget = dev_junk.new_recheck_budget()
+    open_names: list[str] | None = None
+    open_read = False
     for item in planned:
         path = item["path"]
         try:
@@ -293,6 +295,13 @@ def clean_items(items: list[dict], permanent: bool = False,
                 result.skipped += 1
                 result.changed_paths.append(path)
                 continue
+            if (item.get("meta") or {}).get("skip_if_open"):
+                if not open_read:
+                    open_names, open_read = open_file_names(), True
+                if is_in_use(path, open_names):
+                    result.skipped += 1
+                    result.changed_paths.append(path)
+                    continue
             if not os.path.exists(path):
                 raise FileNotFoundError(f"Not found: {path}")
             if not _keeper_intact(item):

@@ -99,3 +99,20 @@ def test_result_is_safe(tmp_path):
     result = _scan(tmp_path)
     assert result["risk"] == "safe"
     assert result["category"] == "Dev Junk"
+
+
+def test_scan_leaves_out_a_static_cache_a_running_program_has_open(tmp_path):
+    from modules import dev_junk
+    pip, npm = tmp_path / "pip", tmp_path / "npm"
+    for d in (pip, npm):
+        d.mkdir()
+        (d / "blob").write_bytes(b"x" * 512)
+    with patch("modules.dev_junk.XCODE_DERIVED", str(tmp_path / "xcode")), \
+         patch("modules.dev_junk.PIP_CACHE", str(pip)), \
+         patch("modules.dev_junk.NPM_CACHE", str(npm)), \
+         patch("modules.dev_junk.cfg.get", _config_with_root(str(tmp_path / "nowhere"))), \
+         open(pip / "blob", "rb"):
+        result = dev_junk.scan()
+
+    assert [i["label"] for i in result["items"]] == ["npm"]
+    assert result["items"][0]["meta"] == {"skip_if_open": True}

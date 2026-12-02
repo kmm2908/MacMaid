@@ -4,7 +4,8 @@ import re
 import stat
 import subprocess
 import time
-from modules.base import make_result, make_item, TRASH_DIR_NAMES, is_in_trash, is_removable
+from modules.base import (make_result, make_item, TRASH_DIR_NAMES, is_in_trash, is_removable,
+                          open_file_names, is_in_use)
 import config as cfg
 
 XCODE_DERIVED = os.path.expanduser("~/Library/Developer/Xcode/DerivedData")
@@ -552,11 +553,14 @@ def scan() -> dict:
     git_cache = _new_cache()  # one budget for the whole scan, not one per root
     for path in cfg.get("dev_scan_paths") or ["~/"]:
         _scan_path(os.path.expanduser(path), items, git_cache)
-    for static_path in [XCODE_DERIVED, PIP_CACHE, NPM_CACHE]:
-        if os.path.isdir(static_path):
+    static_paths = [p for p in (XCODE_DERIVED, PIP_CACHE, NPM_CACHE) if os.path.isdir(p)]
+    open_names = open_file_names() if static_paths else []
+    for static_path in static_paths:
+        if not is_in_use(static_path, open_names):
             size = _dir_size(static_path)
             if size > 0:
-                items.append(make_item(static_path, size, os.path.basename(static_path)))
+                items.append(make_item(static_path, size, os.path.basename(static_path),
+                                       {"skip_if_open": True}))
     total = sum(i["size_bytes"] for i in items)
     size_gb = total / (1024 ** 3)
     suggestion = f"Remove {len(items)} dev artefacts ({size_gb:.1f} GB)"

@@ -71,3 +71,81 @@ def test_scan_still_offers_tool_caches_that_refetch(tmp_path):
         result = scan()
 
     assert sorted(i["label"] for i in result["items"]) == sorted(names)
+
+
+@pytest.fixture
+def held_cache(tmp_path):
+    """Two cache folders, one with a file a live process (this one) holds open."""
+    user_cache = tmp_path / "UserCache"
+    for name in ("com.example.busy", "com.example.idle"):
+        (user_cache / name).mkdir(parents=True)
+        (user_cache / name / "cache.db").write_bytes(b"x" * 1024)
+    with open(user_cache / "com.example.busy" / "cache.db", "rb") as held:
+        yield user_cache, held
+
+
+def test_scan_leaves_out_a_cache_folder_a_running_program_has_open(held_cache, tmp_path):
+    user_cache, _ = held_cache
+    with patch("modules.caches.USER_CACHE_DIR", str(user_cache)), \
+         patch("modules.caches.SYS_CACHE_DIR", str(tmp_path / "SysCache")):
+        result = scan()
+
+    assert [i["label"] for i in result["items"]] == ["com.example.idle"]
+    assert "1 in use" in result["suggestion"]
+
+
+def test_scan_offers_nothing_when_open_files_cannot_be_read(tmp_path):
+    user_cache = tmp_path / "UserCache"
+    (user_cache / "com.example.app").mkdir(parents=True)
+    (user_cache / "com.example.app" / "cache.db").write_bytes(b"x" * 1024)
+    with patch("modules.caches.USER_CACHE_DIR", str(user_cache)), \
+         patch("modules.caches.SYS_CACHE_DIR", str(tmp_path / "SysCache")), \
+         patch("modules.caches.open_file_names", return_value=None):
+        result = scan()
+
+    assert result["items"] == []
+    assert "could not be read" in result["suggestion"]
+
+
+def test_clean_skips_a_cache_folder_opened_after_the_scan(tmp_path):
+    from cleaner import clean_items
+    user_cache = tmp_path / "UserCache"
+    for name in ("com.example.busy", "com.example.idle"):
+        (user_cache / name).mkdir(parents=True)
+        (user_cache / name / "cache.db").write_bytes(b"x" * 1024)
+    with patch("modules.caches.USER_CACHE_DIR", str(user_cache)), \
+         patch("modules.caches.SYS_CACHE_DIR", str(tmp_path / "SysCache")):
+        items = scan()["items"]
+    assert len(items) == 2
+
+    with open(user_cache / "com.example.busy" / "cache.db", "rb"), \
+         patch("cleaner.send2trash") as trash:
+        result = clean_items(items)
+
+    trash.assert_called_once_with(str(user_cache / "com.example.idle"))
+    assert result.moved == 1
+    assert result.skipped == 1
+    assert result.changed_paths == [str(user_cache / "com.example.busy")]
+
+
+def test_clean_leaves_a_cache_folder_alone_when_open_files_cannot_be_read(tmp_path):
+    from cleaner import clean_items
+    from modules.base import make_item
+    folder = tmp_path / "com.example.app"
+    folder.mkdir()
+    (folder / "cache.db").write_bytes(b"x" * 16)
+    with patch("cleaner.open_file_names", return_value=None), patch("cleaner.send2trash") as trash:
+        result = clean_items([make_item(str(folder), 16, "com.example.app", {"skip_if_open": True})])
+    trash.assert_not_called()
+    assert result.skipped == 1
+
+
+def test_a_failed_lsof_run_is_unknown_not_a_partial_answer():
+    import subprocess
+    from modules.base import open_file_names
+    partial = subprocess.CompletedProcess([], 1, stdout=b"n/tmp/some/file\n", stderr=b"")
+    with patch("modules.base.subprocess.run", return_value=partial):
+        assert open_file_names() is None
+    whole = subprocess.CompletedProcess([], 0, stdout=b"n/tmp/some/file\n", stderr=b"")
+    with patch("modules.base.subprocess.run", return_value=whole):
+        assert open_file_names() == [os.path.realpath("/tmp/some/file")]
