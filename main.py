@@ -139,6 +139,7 @@ def _add_to(total: cleaner_mod.CleanResult, cr: cleaner_mod.CleanResult) -> None
     total.bytes_freed += cr.bytes_freed
     total.skipped += cr.skipped
     total.changed_paths.extend(cr.changed_paths)
+    total.in_use_paths.extend(cr.in_use_paths)
     total.error_paths.extend(cr.error_paths)
     total.moved_paths.extend(cr.moved_paths)
     total.kept_paths.extend(cr.kept_paths)

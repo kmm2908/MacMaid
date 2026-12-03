@@ -43,3 +43,17 @@ def test_scan_leaves_out_a_browser_cache_a_running_program_has_open(tmp_path):
     assert [i["label"] for i in result["items"]] == ["Chrome Cache"]
     assert result["items"][0]["meta"] == {"skip_if_open": True}
     assert "1 in use" in result["suggestion"]
+
+
+def test_scan_that_cannot_read_open_files_says_so_and_claims_nothing_is_in_use(tmp_path):
+    safari = tmp_path / "Safari"
+    safari.mkdir()
+    (safari / "cache.db").write_bytes(b"x" * 2048)
+    browser_dirs = {"Safari": str(safari)}
+    with patch("modules.browsers.BROWSER_CACHE_DIRS", browser_dirs), \
+         patch("modules.browsers.open_file_names", return_value=None):
+        result = scan()
+
+    assert result["items"] == []
+    assert "open files could not be read" in result["suggestion"]
+    assert "in use" not in result["suggestion"]

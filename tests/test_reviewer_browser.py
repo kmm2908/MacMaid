@@ -153,6 +153,27 @@ def test_an_item_left_alone_because_it_changed_is_said_so() -> None:
         server.shutdown()
 
 
+def test_an_item_left_alone_because_it_is_open_is_said_so() -> None:
+    server = make_server("localhost", 0, reviewer._make_app({"Mail Store": ITEMS[:1]}), threaded=True)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    left = cleaner.CleanResult(skipped=1, in_use_paths=[ITEMS[0]["path"]])
+    try:
+        with patch("reviewer.cleaner_mod.clean_items", return_value=left), \
+             patch("reviewer._persist_results"), sync_playwright() as p:
+            browser = p.chromium.launch(channel="chrome")
+            page = browser.new_page()
+            page.on("dialog", lambda d: d.accept())
+            page.goto(f"http://localhost:{server.server_port}/")
+            page.check("#tbody tr:first-child input")
+            page.click("#trashBtn")
+            expect(page.locator("#summary")).to_contain_text("open in a running program")
+            expect(page.locator("#summary")).not_to_contain_text("changed since the scan")
+            expect(page.locator("#tbody tr")).to_have_count(1)
+            browser.close()
+    finally:
+        server.shutdown()
+
+
 def test_reveal_and_done_work_with_the_pages_own_token() -> None:
     server = make_server("localhost", 0, reviewer._make_app({"Duplicates": ITEMS}), threaded=True)
     threading.Thread(target=server.serve_forever, daemon=True).start()

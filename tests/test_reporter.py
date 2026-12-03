@@ -82,3 +82,14 @@ def test_item_detail_shows_the_kept_copy_name_in_full():
     with patch.object(reporter, "console", reporter.Console(file=out, width=200)):
         reporter.print_item_detail(item)
     assert "/m/movie [final].mkv" in out.getvalue()
+
+
+def test_summary_says_an_open_path_was_left_alone_not_that_it_changed():
+    from cleaner import CleanResult
+    from reporter import build_summary_text
+
+    text = build_summary_text(CleanResult(skipped=1, in_use_paths=["/tmp/Chrome"]))
+
+    assert "Left alone: 1 path(s) open in a running program, or open files could not be read" in text
+    assert "changed between" not in text
+    assert "Skipped" not in text

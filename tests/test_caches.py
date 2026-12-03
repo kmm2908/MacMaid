@@ -125,7 +125,8 @@ def test_clean_skips_a_cache_folder_opened_after_the_scan(tmp_path):
     trash.assert_called_once_with(str(user_cache / "com.example.idle"))
     assert result.moved == 1
     assert result.skipped == 1
-    assert result.changed_paths == [str(user_cache / "com.example.busy")]
+    assert result.in_use_paths == [str(user_cache / "com.example.busy")]
+    assert result.changed_paths == []
 
 
 def test_clean_leaves_a_cache_folder_alone_when_open_files_cannot_be_read(tmp_path):
@@ -138,6 +139,7 @@ def test_clean_leaves_a_cache_folder_alone_when_open_files_cannot_be_read(tmp_pa
         result = clean_items([make_item(str(folder), 16, "com.example.app", {"skip_if_open": True})])
     trash.assert_not_called()
     assert result.skipped == 1
+    assert (result.in_use_paths, result.changed_paths) == ([str(folder)], [])
 
 
 def test_a_failed_lsof_run_is_unknown_not_a_partial_answer():

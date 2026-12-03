@@ -188,13 +188,8 @@ MUTANTS = [
 
     ("a path left alone because it changed reported as an ordinary duplicate",
      "reporter.py",
-     "    if result.changed_paths:\n"
-     "        lines.append(f\"Left alone: {len(result.changed_paths)} path(s) changed between \"\n"
-     "                     f\"the scan and the clean\")\n"
-     "    covered = result.skipped - len(result.changed_paths)\n"
-     "    if covered > 0:",
-     "    covered = result.skipped\n"
-     "    if covered > 0:",
+     "    covered = result.skipped - len(result.changed_paths) - len(result.in_use_paths)\n",
+     "    covered = result.skipped - len(result.in_use_paths)\n",
      ["test_summary_separates_a_changed_path_from_a_duplicate"]),
 
     ("only the collapsed untracked folder read, not the files inside it",

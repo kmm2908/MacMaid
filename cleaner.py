@@ -25,6 +25,7 @@ class CleanResult:
     moved_paths: list = field(default_factory=list)
     skipped: int = 0
     changed_paths: list = field(default_factory=list)
+    in_use_paths: list = field(default_factory=list)  # open, or open files unreadable
     kept_paths: list = field(default_factory=list)  # binned although permanent was asked
 
 
@@ -300,7 +301,7 @@ def clean_items(items: list[dict], permanent: bool = False,
                     open_names, open_read = open_file_names(), True
                 if is_in_use(path, open_names):
                     result.skipped += 1
-                    result.changed_paths.append(path)
+                    result.in_use_paths.append(path)
                     continue
             if not os.path.exists(path):
                 raise FileNotFoundError(f"Not found: {path}")

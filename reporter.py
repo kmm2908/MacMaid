@@ -93,7 +93,10 @@ def build_summary_text(result: CleanResult) -> str:
     if result.changed_paths:
         lines.append(f"Left alone: {len(result.changed_paths)} path(s) changed between "
                      f"the scan and the clean")
-    covered = result.skipped - len(result.changed_paths)
+    if result.in_use_paths:
+        lines.append(f"Left alone: {len(result.in_use_paths)} path(s) open in a running "
+                     f"program, or open files could not be read")
+    covered = result.skipped - len(result.changed_paths) - len(result.in_use_paths)
     if covered > 0:
         lines.append(f"Skipped: {covered} duplicate or already-covered path(s)")
     if result.errors:

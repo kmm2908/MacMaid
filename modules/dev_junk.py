@@ -555,8 +555,11 @@ def scan() -> dict:
         _scan_path(os.path.expanduser(path), items, git_cache)
     static_paths = [p for p in (XCODE_DERIVED, PIP_CACHE, NPM_CACHE) if os.path.isdir(p)]
     open_names = open_file_names() if static_paths else []
+    in_use = 0
     for static_path in static_paths:
-        if not is_in_use(static_path, open_names):
+        if is_in_use(static_path, open_names):
+            in_use += 1
+        else:
             size = _dir_size(static_path)
             if size > 0:
                 items.append(make_item(static_path, size, os.path.basename(static_path),
@@ -572,6 +575,13 @@ def scan() -> dict:
             f" — incomplete: git could not be consulted for {degraded}"
             " directories, so some project junk was not offered"
         )
+    if open_names is None:
+        suggestion += (
+            " — incomplete: open files could not be read, so"
+            f" {len(static_paths)} tool cache folder(s) were not offered"
+        )
+    elif in_use:
+        suggestion += f" ({in_use} in use by a running program, left out)"
     return make_result(
         "Dev Junk",
         "safe",

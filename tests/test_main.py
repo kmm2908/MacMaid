@@ -23,3 +23,11 @@ def test_run_scan_handles_module_error():
     # Should not crash — error result returned
     assert len(results) == 1
     assert results[0]["category"] == "caches"
+
+
+def test_the_run_total_keeps_the_paths_left_alone_because_they_were_open():
+    import cleaner
+    import main
+    total = cleaner.CleanResult()
+    main._add_to(total, cleaner.CleanResult(skipped=1, in_use_paths=["/tmp/Chrome"]))
+    assert total.in_use_paths == ["/tmp/Chrome"]

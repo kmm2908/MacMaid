@@ -116,3 +116,33 @@ def test_scan_leaves_out_a_static_cache_a_running_program_has_open(tmp_path):
 
     assert [i["label"] for i in result["items"]] == ["npm"]
     assert result["items"][0]["meta"] == {"skip_if_open": True}
+
+
+def _scan_static_caches(tmp_path, **patches):
+    pip, npm = tmp_path / "pip", tmp_path / "npm"
+    for d in (pip, npm):
+        d.mkdir()
+        (d / "blob").write_bytes(b"x" * 512)
+    with patch("modules.dev_junk.XCODE_DERIVED", str(tmp_path / "xcode")), \
+         patch("modules.dev_junk.PIP_CACHE", str(pip)), \
+         patch("modules.dev_junk.NPM_CACHE", str(npm)), \
+         patch("modules.dev_junk.cfg.get", _config_with_root(str(tmp_path / "nowhere"))), \
+         patch("modules.dev_junk.open_file_names", **patches):
+        return dev_junk.scan()
+
+
+def test_scan_that_cannot_read_open_files_reports_itself_incomplete(tmp_path):
+    result = _scan_static_caches(tmp_path, return_value=None)
+
+    assert result["items"] == []
+    assert "incomplete: open files could not be read, so 2 tool cache folder(s) were not offered" in result["suggestion"]
+    assert "in use" not in result["suggestion"]
+
+
+def test_scan_counts_the_static_caches_left_out_as_in_use(tmp_path):
+    held = os.path.realpath(tmp_path / "pip" / "blob")
+    result = _scan_static_caches(tmp_path, return_value=[held])
+
+    assert [i["label"] for i in result["items"]] == ["npm"]
+    assert "(1 in use by a running program, left out)" in result["suggestion"]
+    assert "could not be read" not in result["suggestion"]

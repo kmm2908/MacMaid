@@ -240,6 +240,7 @@ def _make_app(categories: dict[str, list[dict]],
             "error_paths": [(p, e) for p, e in result.error_paths if p not in not_found],
             "moved_paths": result.moved_paths,
             "changed_paths": result.changed_paths,
+            "in_use_paths": result.in_use_paths,
             "not_found_paths": list(not_found),
             "removed_paths": sorted(removed),
         })
@@ -710,6 +711,8 @@ async function cleaned(res){
   if((res.not_found_paths||[]).length>0)msg+='<span class="err">'+(res.not_found_paths.length)+' file(s) no longer on disk — removed from list.</span> ';
   var changed=(res.changed_paths||[]).length;
   if(changed)msg+='<span class="err">'+changed+' item(s) changed since the scan — left alone. Run a new scan to review them.</span> ';
+  var busy=(res.in_use_paths||[]).length;
+  if(busy)msg+='<span class="err">'+busy+' item(s) open in a running program, or open files could not be read — left alone.</span> ';
   if(res.errors>0)msg+='<span class="err">'+res.errors+' error(s): '+res.error_paths.map(function(e){return esc(e[0]+' ('+e[1]+')');}).join(', ')+'</span>';
   document.getElementById('summary').innerHTML=msg||'Done.';
   applyFilter();

@@ -32,12 +32,17 @@ def scan() -> dict:
             if size > 0:
                 items.append(make_item(path, size, f"{browser} Cache", {"skip_if_open": True}))
     total = sum(i["size_bytes"] for i in items)
+    note = ""
+    if open_names is None:
+        note = " — incomplete: open files could not be read, so nothing is offered"
+    elif in_use:
+        note = f" ({in_use} in use by a running program, left out)"
     size_mb = total / (1024 ** 2)
     return make_result(
         "Browser Caches",
         "safe",
         action="trash",
         suggestion=f"Clear {size_mb:.0f} MB of browser caches (browsers rebuild automatically)"
-        + (f" ({in_use} in use by a running program, left out)" if in_use else ""),
+        + note,
         items=items,
     )
