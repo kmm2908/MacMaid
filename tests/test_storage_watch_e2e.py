@@ -10,6 +10,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -109,3 +110,26 @@ def test_the_installed_sender_lists_every_option_used(root: Path) -> None:
     assert real.returncode == 0, real.stderr
     known = {word.strip(",[]") for word in real.stdout.split()}
     assert used <= known, used - known
+
+
+def test_old_trash_is_emptied_once_a_day_on_both_volumes(root: Path) -> None:
+    home_trash = root / "home" / ".Trash"
+    volume_trash = root / "volumes" / "Ext" / ".Trashes" / str(os.getuid())
+    volume_trash.mkdir(parents=True)
+    old = [home_trash / "old.zip", volume_trash / "old-dir"]
+    old[0].write_bytes(b"x" * 1000)
+    old[1].mkdir()
+    (old[1] / "inner").write_bytes(b"x")
+    ten_days_ago = time.time() - 10 * 86400
+    for path in (old[0], old[1] / "inner", old[1]):
+        os.utime(path, (ten_days_ago, ten_days_ago))  # the runner reads binned time from mtime
+
+    run_check(root, NEVER, NEVER)
+
+    assert not any(path.exists() for path in old)
+    assert (home_trash / "blob").exists()  # binned just now
+    late = home_trash / "late.zip"
+    late.write_bytes(b"x")
+    os.utime(late, (ten_days_ago, ten_days_ago))
+    run_check(root, NEVER, NEVER)
+    assert late.exists()  # once a day

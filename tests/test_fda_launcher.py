@@ -112,10 +112,18 @@ def test_a_blocked_alert_names_the_app_once_it_exists(tmp_path):
     assert "MacMaid Storage Check" in text and sw.sys.executable not in text
 
 
-def test_the_probe_flag_prints_each_measurement(capsys):
+def test_the_probe_flag_prints_each_measurement(capsys, tmp_path):
     import main
     users = [("Trash", sw.Measure(None, complete=False, blocked=True)), ("Mail", sw.Measure(2_000_000_000))]
-    with patch("sys.argv", ["main.py", "--storage-probe"]), patch.object(sw, "top_users", return_value=users):
+    (tmp_path / "binned").write_text("")
+
+    def dirs(unlisted):
+        unlisted.append("/Volumes")
+        return [str(tmp_path), str(tmp_path / "gone")]
+    with patch("sys.argv", ["main.py", "--storage-probe"]), patch.object(sw, "top_users", return_value=users), \
+            patch.object(sw, "trash_dirs", dirs):
         main.main()
     assert capsys.readouterr().out.splitlines() == [
-        "Trash: could not be measured (macOS blocked access)", "Mail: 2.0 GB"]
+        "Trash: could not be measured (macOS blocked access)", "Mail: 2.0 GB",
+        f"{tmp_path}: 1 entries", f"{tmp_path / 'gone'}: could not be opened (No such file or directory)",
+        "/Volumes: could not be listed"]

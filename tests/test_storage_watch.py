@@ -1,5 +1,8 @@
 import json
+import os
+import shutil
 import subprocess
+import time
 from datetime import datetime, timedelta
 from unittest.mock import patch
 
@@ -17,6 +20,34 @@ REAL_LOCAL_SNAPSHOTS = sw.local_snapshots
 def _no_real_tmutil():
     with patch.object(sw, "local_snapshots", return_value=0):
         yield
+
+
+@pytest.fixture(autouse=True)
+def _no_real_trash(tmp_path):
+    """check() empties old Trash: never the developer's."""
+    with patch.object(sw, "trash_dirs", lambda unlisted=None: []), \
+            patch.object(sw, "TRASH_STATE_PATH", tmp_path / "trash-state.json"):
+        yield
+
+
+@pytest.fixture
+def bins(tmp_path, monkeypatch, binned_when_modified):
+    """Two throwaway Trash folders, each with an entry binned 10 days ago and one binned now."""
+    dirs = []
+    for name in ("home-trash", "volume-trash"):
+        d = tmp_path / name
+        (d / "old-folder").mkdir(parents=True)
+        (d / "old-folder" / "f").write_bytes(b"x" * 100)
+        (d / "new").write_bytes(b"y")
+        (d / "five-days").write_bytes(b"w")
+        for path in (d / "old-folder" / "f", d / "old-folder"):
+            os.utime(path, (time.time() - 10 * 86400,) * 2)
+        os.utime(d / "five-days", (time.time() - 5 * 86400,) * 2)
+        dirs.append(d)
+    monkeypatch.setattr(sw, "trash_dirs", lambda unlisted=None: [str(d) for d in dirs])
+    monkeypatch.setattr(sw.cleaner, "ERROR_LOG_PATH", tmp_path / "error.log")
+    monkeypatch.setattr(sw.history, "HISTORY_PATH", str(tmp_path / "history.json"))
+    return dirs
 
 
 @pytest.fixture(autouse=True)
@@ -398,3 +429,123 @@ def test_a_blank_address_alert_whose_banner_failed_is_retried(tmp_path):
         sw.check(now=NOW + timedelta(hours=1))
     assert run.call_count == 2
     assert not state_path.exists()
+
+
+def test_old_trash_is_emptied_and_recent_trash_kept(bins):
+    result = sw.empty_old_trash(NOW)
+
+    assert result.moved == 2 and result.errors == 0 and result.bytes_freed == 200
+    for d in bins:
+        assert sorted(os.listdir(d)) == ["five-days", "new"]
+    [entry] = sw.history.load()
+    assert entry["items_cleaned"] == 2
+    assert json.loads(sw.TRASH_STATE_PATH.read_text()) == {"trash_emptied_on": "2026-11-05"}
+
+
+def test_old_trash_is_emptied_once_a_day_from_two_in_the_morning(bins):
+    assert sw.empty_old_trash(NOW.replace(hour=1, minute=59)) is None
+    assert "old-folder" in os.listdir(bins[0])
+    sw.empty_old_trash(NOW.replace(hour=2, minute=0))
+    (bins[0] / "old-again").write_bytes(b"z")
+    os.utime(bins[0] / "old-again", (time.time() - 10 * 86400,) * 2)
+
+    assert sw.empty_old_trash(NOW + timedelta(hours=5)) is None
+    assert (bins[0] / "old-again").exists()
+    assert sw.empty_old_trash(NOW + timedelta(days=1)).moved == 1
+
+
+def test_a_day_with_nothing_old_is_still_recorded(bins):
+    for d in bins:
+        shutil.rmtree(d / "old-folder")
+    result = sw.empty_old_trash(NOW)
+
+    assert result.moved == 0 and result.errors == 0
+    [entry] = sw.history.load()
+    assert entry["items_cleaned"] == 0
+
+
+def test_a_trash_that_cannot_be_opened_removes_nothing_and_is_logged(bins, monkeypatch, tmp_path):
+    locked = bins[0]
+    real_listdir = os.listdir
+    monkeypatch.setattr(sw.cleaner.os, "listdir", lambda p: (_ for _ in ()).throw(
+        PermissionError(1, "Operation not permitted")) if p == str(locked) else real_listdir(p))
+
+    result = sw.empty_old_trash(NOW)
+
+    assert result.moved == 1 and result.errors == 1  # only the other Trash was emptied
+    assert "old-folder" in real_listdir(locked)
+    assert f"{locked}\t" in (tmp_path / "error.log").read_text()
+
+
+def test_a_trash_that_cannot_be_examined_is_logged_not_skipped(bins, monkeypatch, tmp_path):
+    real_stat = os.stat
+    monkeypatch.setattr(sw.os, "stat", lambda p, *a, **k: (_ for _ in ()).throw(
+        PermissionError(1, "Operation not permitted")) if p == str(bins[1]) else real_stat(p, *a, **k))
+
+    result = sw.empty_old_trash(NOW)
+
+    assert result.errors == 1 and "old-folder" in os.listdir(bins[1])
+    assert f"{bins[1]}\t" in (tmp_path / "error.log").read_text()
+
+
+def test_a_trash_on_a_volume_with_none_yet_is_not_an_error(bins, monkeypatch, tmp_path):
+    monkeypatch.setattr(sw, "trash_dirs", lambda unlisted=None: [str(tmp_path / "absent")])
+
+    assert sw.empty_old_trash(NOW).errors == 0
+
+
+def test_a_volume_list_that_fails_is_logged(bins, monkeypatch, tmp_path):
+    def dirs(unlisted=None):
+        unlisted.append("/Volumes")
+        return []
+    monkeypatch.setattr(sw, "trash_dirs", dirs)
+
+    assert sw.empty_old_trash(NOW).errors == 1
+    assert "/Volumes\tcould not be listed" in (tmp_path / "error.log").read_text()
+
+
+def _retention(value):
+    real = sw.cfg.get
+    return patch.object(sw.cfg, "get", side_effect=lambda k: value if k == "trash_retention_days" else real(k))
+
+
+def test_a_shorter_retention_setting_is_used(bins):
+    with _retention(3):
+        assert sw.empty_old_trash(NOW).moved == 4
+    for d in bins:
+        assert sorted(os.listdir(d)) == ["new"]
+
+
+@pytest.mark.parametrize("bad", [0, -3, 0.5, 3.0, float("inf"), float("nan"), True, "3", None])
+def test_unusable_retention_falls_back_to_seven_days(bins, bad):
+    with _retention(bad):
+        sw.empty_old_trash(NOW)
+    for d in bins:
+        assert sorted(os.listdir(d)) == ["five-days", "new"]
+
+
+def test_unsaveable_state_empties_nothing(bins, monkeypatch, tmp_path):
+    monkeypatch.setattr(sw, "TRASH_STATE_PATH", tmp_path / "missing" / "state.json")
+
+    assert sw.empty_old_trash(NOW) is None
+    assert "old-folder" in os.listdir(bins[0])
+
+
+def test_check_empties_old_trash_before_reading_free_space(bins):
+    order = []
+    with patch.object(sw, "empty_old_trash", side_effect=lambda now: order.append("empty")), \
+            patch.object(sw, "free_bytes", side_effect=lambda: order.append("free") or 100 * GB):
+        sw.check(NOW)
+    assert order == ["empty", "free"]
+
+
+def test_alert_says_old_trash_is_emptied_daily(tmp_path):
+    with patch.object(sw, "STATE_PATH", tmp_path / "s.json"), \
+            patch.object(sw, "free_bytes", return_value=20 * GB), \
+            patch.object(sw, "top_users", return_value=[]), \
+            patch.object(sw, "notify", return_value=True), \
+            patch.object(sw.emailer, "send_report", return_value=True) as send:
+        sw.check(NOW)
+    body = send.call_args.args[1]
+    assert "binned more than 7 days ago once a day" in body
+    assert "MacMaid only empties what has been there over 7 days" in send.call_args.kwargs["action"]

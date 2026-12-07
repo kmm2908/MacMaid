@@ -19,6 +19,7 @@ config.CONFIG_PATH = os.path.join(ROOT, "config.json")
 
 import cleaner
 import main
+import storage_watch
 from modules import base, caches, login_items, logs, thermal, trash
 
 caches.SYS_CACHE_DIR = os.path.join(ROOT, "syscaches")
@@ -28,6 +29,7 @@ base.added_time = lambda path: os.lstat(path).st_mtime
 login_items._run_osascript = lambda: ""
 thermal._has_passwordless_sudo = lambda: False
 main.cleaner_mod.ERROR_LOG_PATH = main.Path(ROOT) / "error.log"
+storage_watch.TRASH_EMPTY_HOUR = 0  # the e2e may run before 02:00; the unit tests pin the hour
 
 
 def _fake_send2trash(path: str) -> str:

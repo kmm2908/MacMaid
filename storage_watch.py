@@ -8,12 +8,17 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import NamedTuple
 
+import cleaner
 import config as cfg
 import emailer
 import fda_launcher
+import history
+from modules.trash import trash_dirs
 
 GB = 1_000_000_000
 STATE_PATH = Path.home() / "Library" / "Logs" / "mac-maid-storage-state.json"
+TRASH_STATE_PATH = Path.home() / "Library" / "Logs" / "mac-maid-trash-emptied.json"
+TRASH_EMPTY_HOUR = 2  # the hour the nightly clean used to empty it
 DU_TIMEOUT_SECONDS = 120
 # Folders macOS refuses outright without Full Disk Access
 PROTECTED_FOLDERS = {"Trash", "Mail", "iPhone backups"}
@@ -194,6 +199,14 @@ def probe() -> None:
     """Print what this run can measure: proof, from launchd, that the access works."""
     for name, measure in top_users():
         print(f"{name}: {_size_text(measure)}")
+    unlisted: list[str] = []
+    for trash_dir in trash_dirs(unlisted):
+        try:
+            print(f"{trash_dir}: {len(os.listdir(trash_dir))} entries")
+        except OSError as exc:
+            print(f"{trash_dir}: could not be opened ({exc.strerror})")
+    for path in unlisted:
+        print(f"{path}: could not be listed")
 
 
 def _gb(n: float) -> str:
@@ -205,13 +218,17 @@ def _alert(current: str, free: int) -> bool:
     if not to:
         # A blank address means no email. The banner is then the whole alert.
         return notify("MacMaid — disk nearly full", f"{_gb(free)} free.")
-    todo = "Empty the Trash if nothing in it is still needed, then look through the largest folder listed"
+    retention = retention_days()
+    todo = (f"Empty the Trash if nothing in it is still needed (MacMaid only empties what has been there "
+            f"over {retention} days), then look through the largest folder listed")
     notify("MacMaid — disk nearly full", f"{_gb(free)} free. Details are in your email.")
     users = top_users()
     subject = f"MacMaid: only {_gb(free)} free on the main disk"
     lines = [f"Free space on the main disk: {_gb(free)}.", "",
              "Sizes of selected common folders (Trash first: it holds files you have already deleted once):"]
     lines += [f"  {name}: {_size_text(measure)}" for name, measure in users]
+    lines += ["", f"MacMaid empties anything binned more than {retention} days ago once a day; "
+                  "newer items stay until you empty the Trash yourself."]
     if any(name in PROTECTED_FOLDERS and measure.refused for name, measure in users):
         lines += ["", "macOS blocks this hourly check from some folders. You can leave it that way.", *_access_lines()]
     lines += _snapshot_lines()
@@ -220,8 +237,62 @@ def _alert(current: str, free: int) -> bool:
     return emailer.send_report(subject, "\n".join(lines), to, **kind)
 
 
+def retention_days() -> int:
+    """trash_retention_days when it is a whole number of at least 1, otherwise the default.
+
+    A fraction would round down to 0 and make everything in the Trash old enough to delete.
+    """
+    value = cfg.get("trash_retention_days")
+    ok = isinstance(value, int) and not isinstance(value, bool) and value >= 1
+    return value if ok else cfg.DEFAULTS["trash_retention_days"]
+
+
+def empty_old_trash(now: datetime) -> cleaner.CleanResult | None:
+    """Once a day from 02:00, permanently remove Trash entries binned longer ago than the retention period.
+
+    The nightly clean cannot open the Trash (no Full Disk Access); this check runs inside the app
+    that has it. None when it is before 02:00 or it has already run today.
+    """
+    today = now.date().isoformat()
+    if now.hour < TRASH_EMPTY_HOUR:
+        return None
+    try:
+        done_on = json.loads(TRASH_STATE_PATH.read_text()).get("trash_emptied_on")
+    except (OSError, json.JSONDecodeError, AttributeError):
+        done_on = None
+    if done_on == today:
+        return None
+    # Recorded first: a Trash that cannot be opened is reported once a day, not every hour.
+    try:
+        TRASH_STATE_PATH.write_text(json.dumps({"trash_emptied_on": today}))
+    except OSError as exc:
+        print(f"storage_watch: could not save state to {TRASH_STATE_PATH}: {exc}")
+        return None  # without the record every hour would empty again
+    retention = retention_days()
+    result = cleaner.CleanResult()
+    unlisted: list[str] = []
+    for trash_dir in trash_dirs(unlisted):
+        try:
+            os.stat(trash_dir)
+        except FileNotFoundError:
+            continue  # nothing binned on that volume yet
+        except OSError as exc:
+            # empty_trash() would read this as "not a folder" and say nothing
+            result.error_paths.append((trash_dir, str(exc)))
+            continue
+        removed, freed, _ = cleaner.empty_trash(trash_dir, retention, result.error_paths)
+        result.moved += removed
+        result.bytes_freed += freed
+    result.error_paths += [(path, "could not be listed") for path in unlisted]
+    result.errors = len(result.error_paths)
+    cleaner.log_errors(result)
+    history.record(result)
+    return result
+
+
 def check(now: datetime | None = None) -> str:
     now = now or datetime.now()
+    empty_old_trash(now)
     free = free_bytes()
     current = level(free, _setting("storage_warn_gb"), _setting("storage_urgent_gb"))
     state = _load_state()
