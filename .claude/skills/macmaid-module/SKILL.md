@@ -7,30 +7,39 @@ description: Use when adding a new scan module to MacMaid, implementing a new ca
 
 ## Overview
 
-Every MacMaid scan module follows the same contract: expose `scan() -> dict` returning a result from `make_result()`. Register in the `MODULES` dict in `main.py`. Write one test file per module in `tests/`.
+Every MacMaid scan module follows the same contract: expose `scan() -> dict` returning a result from `make_result()`. Register it in `main.py`. Write one test file per module in `tests/`. The deletion rules in `CLAUDE.md` (Key Rules) apply to every new module.
 
 ## Module Contract
 
 ```python
-from base import make_result, make_item
+# modules/module_name.py
+import os
+
+import config as cfg
+from modules.base import make_result, make_item, is_removable
+
+ROOT = os.path.expanduser("~/Library/Example")
+
 
 def scan() -> dict:
-    cfg = cfg.get('module_name', {})  # always read config inside scan(), never at module level
+    min_days = cfg.get("old_file_days")  # always read config inside scan(), never at module level
     items = []
-    
-    # ... find items ...
-    items.append(make_item(
-        path="/path/to/thing",
-        size=1024,           # bytes
-        label="Display name",
-        detail="Extra info"  # optional
-    ))
-    
+    if os.path.isdir(ROOT):
+        for entry in os.scandir(ROOT):
+            if entry.is_file(follow_symlinks=False) and is_removable(entry.path):
+                # ... apply the module's own rule here (age from min_days, etc.) ...
+                items.append(make_item(
+                    entry.path,
+                    entry.stat().st_size,  # bytes
+                    entry.name,
+                    meta={},               # optional extra fields
+                ))
     return make_result(
-        risk="safe",         # "safe" | "review" | "inform-only"
-        action="trash",      # "trash" | "empty-trash" | "none"
+        "Example",          # category name shown to the user
+        "review",           # "safe" | "review" | "inform-only"
+        action="trash",     # "trash" | "empty-trash" | "none"
+        suggestion=f"Found {len(items)} files",
         items=items,
-        summary="Found N items (X MB)"
     )
 ```
 
@@ -38,52 +47,52 @@ def scan() -> dict:
 
 | risk | action | Meaning |
 |------|--------|---------|
-| `"safe"` | `"trash"` | Auto-clean in unattended mode |
-| `"review"` | `"trash"` | Show in browser UI for user decision |
+| `"safe"` | `"trash"` | Cleaned automatically in unattended mode |
+| `"safe"` | `"empty-trash"` | The Trash module only: permanent deletion of old Trash |
+| `"review"` | `"trash"` | Shown in the browser page for the user to decide |
 | `"inform-only"` | `"none"` | Report only, never delete |
-| `"inform-only"` | `"empty-trash"` | Trigger `~/.Trash` empty (special case) |
 
 ## Registering the Module
 
-In `main.py`, add to the `MODULES` dict:
+In `main.py`, add the module to the `from modules import (...)` line and its function to `MODULES`:
+
 ```python
 MODULES = {
     ...
-    "module_name": {"label": "Human Label", "module": "modules.module_name"},
+    "module_name": module_name.scan,
 }
 ```
 
-## Config Pattern
+## Config
 
-Users can disable/configure modules in `config.json`. Read inside `scan()`:
-```python
-def scan() -> dict:
-    enabled = cfg.get('module_name', {}).get('enabled', True)
-    if not enabled:
-        return make_result(risk="inform-only", action="none", items=[], summary="Disabled")
-```
+`main.py` skips a module switched off in `config.json` (`"modules": {"module_name": false}`), so `scan()` does not check this itself. To ship a module switched off, add it to `OPT_IN_MODULES` in `config.py`. The nightly LaunchAgent runs this checkout in place, so a new `safe` module that is on by default starts cleaning that night.
 
-**Critical:** Never read `cfg` at module level — it breaks tests that patch config.
+A new setting goes in `DEFAULTS` in `config.py` and in the key sets in `config_cli.py`.
 
 ## Test File Pattern
 
+Point the module's root at `tmp_path` so a test never reads real folders.
+
 ```python
 # tests/test_module_name.py
-import pytest
 from unittest.mock import patch
+
 from modules import module_name
 
-def test_scan_returns_result():
-    result = module_name.scan()
-    assert result['risk'] in ('safe', 'review', 'inform-only')
-    assert result['action'] in ('trash', 'empty-trash', 'none')
-    assert isinstance(result['items'], list)
 
-def test_scan_with_mock_data():
-    with patch('modules.module_name.cfg.get') as mock_cfg:
-        mock_cfg.return_value = {}
+def test_scan_offers_a_file(tmp_path):
+    (tmp_path / "a.bin").write_text("data")
+    with patch("modules.module_name.ROOT", str(tmp_path)), \
+         patch("modules.module_name.cfg.get", return_value=180):
         result = module_name.scan()
-        assert result is not None
+    assert (result["risk"], result["action"]) == ("review", "trash")
+    assert [i["label"] for i in result["items"]] == ["a.bin"]
+
+
+def test_scan_missing_root(tmp_path):
+    with patch("modules.module_name.ROOT", str(tmp_path / "nope")), \
+         patch("modules.module_name.cfg.get", return_value=180):
+        assert module_name.scan()["items"] == []
 ```
 
 Run tests: `/Library/Frameworks/Python.framework/Versions/3.12/bin/python3 -m pytest tests/test_module_name.py`
@@ -91,12 +100,12 @@ Run tests: `/Library/Frameworks/Python.framework/Versions/3.12/bin/python3 -m py
 ## Special Cases
 
 - **Thermal module** (`thermal.py`): requires passwordless sudo — check with `_has_passwordless_sudo()` and return `inform-only` if unavailable
-- **Cleaner integration**: `risk=review` modules surface in the browser UI; `risk=safe` are auto-cleaned in unattended mode
-- **inform-only modules**: never passed to the cleaner; shown as info panels in the terminal report
+- **Review page**: a new `review` category gets Name/Path/Size; add to `COLS`/`NOTES`/`CONFIRMS` in `reviewer.py` for more
+- **inform-only modules**: never passed to the cleaner
 
 ## Common Mistakes
 
-- Reading config at module level (breaks tests that can't patch it in time)
+- Reading config at module level (breaks tests that patch config)
 - Returning raw dicts instead of `make_result()` / `make_item()` (breaks reporter and cleaner integration)
-- Forgetting to register in `MODULES` dict (module exists but never runs)
-- Using `risk=safe` for anything that needs user review — it will be auto-deleted in unattended mode
+- Forgetting to register in `MODULES` (module exists but never runs)
+- Using `risk=safe` for anything that needs user review — it will be cleaned in unattended mode
