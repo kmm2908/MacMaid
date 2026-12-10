@@ -30,7 +30,9 @@ def tree_trash(tmp_path_factory, monkeypatch):
 @pytest.fixture
 def binned_when_modified(monkeypatch):
     """Backdating mtime also backdates when the entry reached the Trash."""
-    monkeypatch.setattr(base, "added_time", lambda path: os.lstat(path).st_mtime)
+    monkeypatch.setattr(
+        base, "added_time",
+        lambda path, dir_fd=None: os.stat(path, dir_fd=dir_fd, follow_symlinks=False).st_mtime)
 
 
 @pytest.fixture(autouse=True)

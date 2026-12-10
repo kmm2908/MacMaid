@@ -39,11 +39,13 @@ _ATTR_BIT_MAP_COUNT = 5
 _ATTR_CMN_RETURNED_ATTRS = 0x80000000
 _ATTR_CMN_ADDEDTIME = 0x10000000
 _FSOPT_NOFOLLOW = 0x1
+_AT_FDCWD = -2  # From <fcntl.h>
 
 
-def added_time(path: str) -> float | None:
+def added_time(path: str, dir_fd: int | None = None) -> float | None:
     """When `path` was put into its current folder (Finder's "Date Added").
 
+    With `dir_fd`, a relative `path` is looked up in that open folder.
     None if the file system cannot say.
     """
     wanted = _AttrList(_ATTR_BIT_MAP_COUNT, 0,
@@ -51,7 +53,8 @@ def added_time(path: str) -> float | None:
     # u32 length, 5 x u32 attributes returned, then the timespec
     buf = ctypes.create_string_buffer(40)
     try:
-        failed = ctypes.CDLL(None).getattrlist(
+        failed = ctypes.CDLL(None).getattrlistat(
+            ctypes.c_int(_AT_FDCWD if dir_fd is None else dir_fd),
             os.fsencode(path), ctypes.byref(wanted), buf,
             ctypes.c_size_t(len(buf)), ctypes.c_ulong(_FSOPT_NOFOLLOW))
     except (OSError, AttributeError):
@@ -62,7 +65,7 @@ def added_time(path: str) -> float | None:
     return seconds + nanoseconds / 1e9 if seconds > 0 else None
 
 
-def binned_before(path: str, cutoff: float) -> bool:
+def binned_before(path: str, cutoff: float, dir_fd: int | None = None) -> bool:
     """True only if a Trash entry is known to have been binned before `cutoff`.
 
     Moving to Trash keeps the old modification time, so that alone would empty an
@@ -70,17 +73,17 @@ def binned_before(path: str, cutoff: float) -> bool:
     the entry, and an unknown binned time always does. So does a hard-linked file:
     Apple documents Date Added as inconsistent for those.
 
+    With `dir_fd`, `path` is a name in that open folder.
     Raises OSError if the entry cannot be fully read.
     """
-    info = os.lstat(path)
+    info = os.stat(path, dir_fd=dir_fd, follow_symlinks=False)
     is_folder = stat.S_ISDIR(info.st_mode)
     if not is_folder and info.st_nlink > 1:
         return False
-    added = added_time(path)
+    added = added_time(path, dir_fd)
     if added is None or max(added, info.st_mtime) >= cutoff:
         return False
-    # newest_mtime walks through a symlinked top folder, so only real folders
-    return not is_folder or newest_mtime(path, strict=True) < cutoff
+    return not is_folder or newest_mtime(path, strict=True, dir_fd=dir_fd) < cutoff
 
 
 def binned_time_unknown(path: str) -> bool:
@@ -113,16 +116,17 @@ def _raise(error: OSError) -> None:
     raise error
 
 
-def newest_mtime(path: str, strict: bool = False) -> float:
+def newest_mtime(path: str, strict: bool = False, dir_fd: int | None = None) -> float:
     """Latest modification time of a folder or anything inside it.
 
     `strict` raises OSError rather than skip anything that cannot be read.
     """
-    newest = os.lstat(path).st_mtime
-    for dirpath, dirnames, filenames in os.walk(path, onerror=_raise if strict else None):
+    newest = os.stat(path, dir_fd=dir_fd, follow_symlinks=False).st_mtime
+    walk = os.fwalk(path, onerror=_raise if strict else None, dir_fd=dir_fd)
+    for _, dirnames, filenames, folder in walk:
         for name in dirnames + filenames:
             try:
-                newest = max(newest, os.lstat(os.path.join(dirpath, name)).st_mtime)
+                newest = max(newest, os.stat(name, dir_fd=folder, follow_symlinks=False).st_mtime)
             except OSError:
                 if strict:
                     raise

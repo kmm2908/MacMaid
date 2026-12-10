@@ -53,7 +53,7 @@ def test_unlistable_trash_is_reported(trash_dir, locked):
 
 
 def test_entries_with_no_binned_date_are_counted(trash_dir, monkeypatch):
-    monkeypatch.setattr(base, "added_time", lambda path: None)
+    monkeypatch.setattr(base, "added_time", lambda *_: None)
     _old_file(trash_dir / "a")
     _old_file(trash_dir / "b")
     suggestion = _scan(trash_dir)["suggestion"]

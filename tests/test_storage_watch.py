@@ -467,8 +467,14 @@ def test_a_day_with_nothing_old_is_still_recorded(bins):
 def test_a_trash_that_cannot_be_opened_removes_nothing_and_is_logged(bins, monkeypatch, tmp_path):
     locked = bins[0]
     real_listdir = os.listdir
-    monkeypatch.setattr(sw.cleaner.os, "listdir", lambda p: (_ for _ in ()).throw(
-        PermissionError(1, "Operation not permitted")) if p == str(locked) else real_listdir(p))
+    locked_inode = os.stat(locked).st_ino
+
+    def listdir(p):
+        if os.stat(p).st_ino == locked_inode:  # emptying lists by open handle, not path
+            raise PermissionError(1, "Operation not permitted")
+        return real_listdir(p)
+
+    monkeypatch.setattr(sw.cleaner.os, "listdir", listdir)
 
     result = sw.empty_old_trash(NOW)
 

@@ -1,19 +1,23 @@
+import ctypes
 import errno
 import filecmp
 import os
 import shutil
 import stat
 import time
+import uuid
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 from send2trash import send2trash
 
 from modules import dev_junk
-from modules.base import binned_before, is_in_use, open_file_names, tree_state
+from modules.base import binned_before, is_in_use, newest_mtime, open_file_names, tree_state
 from modules.downloads import is_protected
 
 DEFAULT_TRASH_RETENTION_DAYS = 7
+_O_SEARCH = 0x40000000  # O_EXEC in <sys/fcntl.h>; Python does not name it
+_RENAME_EXCL = 0x4  # <sys/stdio.h>: fail rather than replace
 ERROR_LOG_PATH = Path.home() / "Library" / "Logs" / "mac-maid-error.log"
 
 
@@ -82,35 +86,83 @@ def plan_items(items: list[dict]) -> tuple[list[dict], int]:
     return kept, dropped
 
 
-def _entry_size(path: str) -> int:
-    if os.path.isfile(path) or os.path.islink(path):
-        try:
-            return os.path.getsize(path)
-        except OSError:
-            return 0
+def _entry_size(name: str, dir_fd: int) -> int:
+    info = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+    if not stat.S_ISDIR(info.st_mode):
+        return info.st_size
     total = 0
-    for dirpath, _, filenames in os.walk(path):
+    for _, _, filenames, folder in os.fwalk(name, dir_fd=dir_fd):
         for f in filenames:
             try:
-                total += os.path.getsize(os.path.join(dirpath, f))
+                total += os.stat(f, dir_fd=folder, follow_symlinks=False).st_size
             except OSError:
                 pass
     return total
+
+
+def _open_unlinked(path: str, access: int, dir_fd: int | None = None) -> int:
+    try:
+        return os.open(path, access | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dir_fd)
+    except OSError as e:
+        if stat.S_ISLNK(os.stat(path, dir_fd=dir_fd, follow_symlinks=False).st_mode):
+            raise OSError("not emptied: it is a link, so what it points to is not the Trash") from e
+        raise
 
 
 def _open_trash(trash_dir: str) -> int:
     """Open a Trash folder, refusing one reached through a link.
 
     A volume can carry a .Trashes, or a folder inside it, that points at any
-    folder on the Mac. Deleting through the returned handle also means swapping
-    the folder for a link afterwards redirects nothing.
+    folder on the Mac. The open itself refuses the link, and a volume's Trash is
+    opened from the handle on its .Trashes, so nothing can be swapped in between.
     """
     path = os.path.normpath(trash_dir)  # a trailing slash would follow the link
-    parent = os.path.dirname(path)
-    checked = [path, parent] if os.path.basename(parent) == ".Trashes" else [path]
-    if any(stat.S_ISLNK(os.lstat(p).st_mode) for p in checked):
-        raise OSError("not emptied: it is a link, so what it points to is not the Trash")
-    return os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    parent, name = os.path.split(path)
+    if os.path.basename(parent) != ".Trashes":
+        return _open_unlinked(path, os.O_RDONLY)
+    # .Trashes may be entered but not listed, so it cannot be opened for reading
+    outer = _open_unlinked(parent, _O_SEARCH)
+    try:
+        return _open_unlinked(name, os.O_RDONLY, dir_fd=outer)
+    finally:
+        os.close(outer)
+
+
+def _give_back(claim: str, name: str, dir_fd: int) -> None:
+    """Restore a claimed entry's name, unless something newer has taken it."""
+    if ctypes.CDLL(None).renameatx_np(
+            dir_fd, os.fsencode(claim), dir_fd, os.fsencode(name), _RENAME_EXCL):
+        raise OSError(f"not deleted, but left in the Trash as {claim}")
+
+
+def _delete_checked(name: str, checked: os.stat_result, cutoff: float, dir_fd: int) -> bool:
+    """Delete the entry that was age-checked, never one that took its name since.
+
+    A rename moves whatever holds the name at that instant to a name nothing else
+    uses, where it can be identified and then deleted. A folder is read through
+    once more there, since a write deep inside does not change its own time.
+    Anything else, or anything written since, gets its name back: False.
+    """
+    claim = f"macmaid-deleting-{uuid.uuid4().hex}"
+    os.rename(name, claim, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+    try:
+        found = os.stat(claim, dir_fd=dir_fd, follow_symlinks=False)
+        same = ((found.st_dev, found.st_ino, found.st_mtime_ns)
+                == (checked.st_dev, checked.st_ino, checked.st_mtime_ns))
+        is_folder = stat.S_ISDIR(found.st_mode)
+        if same and is_folder:
+            same = newest_mtime(claim, strict=True, dir_fd=dir_fd) < cutoff
+        if same:
+            if is_folder:
+                shutil.rmtree(claim, dir_fd=dir_fd)
+            else:
+                os.remove(claim, dir_fd=dir_fd)
+    except OSError:
+        _give_back(claim, name, dir_fd)
+        raise
+    if not same:
+        _give_back(claim, name, dir_fd)
+    return same
 
 
 def empty_trash(trash_dir: str, older_than_days: int = DEFAULT_TRASH_RETENTION_DAYS,
@@ -120,6 +172,9 @@ def empty_trash(trash_dir: str, older_than_days: int = DEFAULT_TRASH_RETENTION_D
     Deletes the CONTENTS, never the trash folder itself — macOS recreates it,
     but removing it breaks Finder's Trash until reboot. Entries inside the
     retention window stay recoverable.
+
+    Everything is listed, aged, sized and deleted through one handle on the
+    folder, so what is checked is what gets deleted even if the path is swapped.
 
     Returns (removed, bytes_freed, errors). Each error is also added to
     `failures` as (path, message).
@@ -136,23 +191,22 @@ def empty_trash(trash_dir: str, older_than_days: int = DEFAULT_TRASH_RETENTION_D
     cutoff = time.time() - (older_than_days * 86400)
     try:
         try:
-            names = os.listdir(trash_dir)
+            names = os.listdir(handle)
         except OSError as e:
             failures.append((trash_dir, str(e)))
             return (0, 0, 1)
         for name in names:
             path = os.path.join(trash_dir, name)
             try:
-                if not binned_before(path, cutoff):
+                if not binned_before(name, cutoff, handle):
                     continue
-                size = _entry_size(path)
+                size = _entry_size(name, handle)
                 # Sizing takes time; the entry may have been written to or replaced
-                if not binned_before(path, cutoff):
+                checked = os.stat(name, dir_fd=handle, follow_symlinks=False)
+                if not binned_before(name, cutoff, handle):
                     continue
-                if stat.S_ISDIR(os.stat(name, dir_fd=handle, follow_symlinks=False).st_mode):
-                    shutil.rmtree(name, dir_fd=handle)
-                else:
-                    os.remove(name, dir_fd=handle)
+                if not _delete_checked(name, checked, cutoff, handle):
+                    continue
                 removed += 1
                 freed += size
             except OSError as e:

@@ -25,7 +25,8 @@ from modules import base, caches, login_items, logs, thermal, trash
 caches.SYS_CACHE_DIR = os.path.join(ROOT, "syscaches")
 logs.SYS_LOG_DIR = os.path.join(ROOT, "syslogs")
 trash.VOLUMES_DIR = os.path.join(ROOT, "volumes")
-base.added_time = lambda path: os.lstat(path).st_mtime
+base.added_time = lambda path, dir_fd=None: os.stat(
+    path, dir_fd=dir_fd, follow_symlinks=False).st_mtime
 login_items._run_osascript = lambda: ""
 thermal._has_passwordless_sudo = lambda: False
 main.cleaner_mod.ERROR_LOG_PATH = main.Path(ROOT) / "error.log"

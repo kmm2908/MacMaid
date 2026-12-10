@@ -58,7 +58,7 @@ def test_added_time_of_a_missing_path_is_unknown(tmp_path):
 
 def test_an_item_with_no_known_binned_time_is_kept(tmp_path, monkeypatch):
     trash_dir, binned = _bin_old_file(tmp_path)
-    monkeypatch.setattr(base, "added_time", lambda path: None)
+    monkeypatch.setattr(base, "added_time", lambda *_: None)
 
     assert trash.reclaimable_size(str(trash_dir), older_than_days=7) == 0
     assert empty_trash(str(trash_dir), older_than_days=7) == (0, 0, 0)
@@ -67,7 +67,7 @@ def test_an_item_with_no_known_binned_time_is_kept(tmp_path, monkeypatch):
 
 def test_an_item_binned_long_ago_is_emptied(tmp_path, monkeypatch):
     trash_dir, binned = _bin_old_file(tmp_path)
-    monkeypatch.setattr(base, "added_time", lambda path: time.time() - 8 * DAY)
+    monkeypatch.setattr(base, "added_time", lambda *_: time.time() - 8 * DAY)
 
     assert trash.reclaimable_size(str(trash_dir), older_than_days=7) == 100
     assert empty_trash(str(trash_dir), older_than_days=7) == (1, 100, 0)
@@ -77,7 +77,7 @@ def test_an_item_binned_long_ago_is_emptied(tmp_path, monkeypatch):
 def test_something_written_after_it_was_binned_is_still_kept(tmp_path, monkeypatch):
     trash_dir, binned = _bin_old_file(tmp_path)
     os.utime(binned)
-    monkeypatch.setattr(base, "added_time", lambda path: time.time() - 8 * DAY)
+    monkeypatch.setattr(base, "added_time", lambda *_: time.time() - 8 * DAY)
 
     assert empty_trash(str(trash_dir), older_than_days=7) == (0, 0, 0)
     assert binned.exists()
@@ -87,7 +87,7 @@ def test_a_hard_linked_file_is_kept(tmp_path, monkeypatch):
     """Apple documents Date Added as unreliable for hard links."""
     trash_dir, binned = _bin_old_file(tmp_path)
     os.link(binned, tmp_path / "other-name")
-    monkeypatch.setattr(base, "added_time", lambda path: time.time() - 8 * DAY)
+    monkeypatch.setattr(base, "added_time", lambda *_: time.time() - 8 * DAY)
 
     assert empty_trash(str(trash_dir), older_than_days=7) == (0, 0, 0)
     assert binned.exists()
@@ -101,7 +101,7 @@ def _binned_folder(tmp_path, monkeypatch):
     (deep / "notes.txt").write_bytes(b"x" * 5)
     for path in [deep / "notes.txt", deep, deep.parent, folder]:
         _old(path)
-    monkeypatch.setattr(base, "added_time", lambda path: time.time() - 8 * DAY)
+    monkeypatch.setattr(base, "added_time", lambda *_: time.time() - 8 * DAY)
     return folder, deep / "notes.txt"
 
 
@@ -131,7 +131,7 @@ def test_a_symlink_is_judged_on_itself_not_its_target(tmp_path, monkeypatch):
     link.symlink_to(target)
     t = time.time() - 30 * DAY
     os.utime(link, (t, t), follow_symlinks=False)
-    monkeypatch.setattr(base, "added_time", lambda path: time.time() - 8 * DAY)
+    monkeypatch.setattr(base, "added_time", lambda *_: time.time() - 8 * DAY)
 
     assert empty_trash(str(trash_dir), older_than_days=7)[0] == 1
     assert (target / "fresh.txt").exists()
@@ -141,8 +141,8 @@ def test_a_write_while_the_entry_is_being_sized_keeps_it(tmp_path, monkeypatch):
     folder, nested = _binned_folder(tmp_path, monkeypatch)
     real_size = cleaner._entry_size
 
-    def size_then_write(path):
-        size = real_size(path)
+    def size_then_write(name, dir_fd):
+        size = real_size(name, dir_fd)
         os.utime(nested)
         return size
 
