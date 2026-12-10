@@ -1,3 +1,6 @@
+import ast
+from pathlib import Path
+
 from modules.base import make_result, ModuleResult
 
 def test_make_result_defaults():
@@ -17,6 +20,18 @@ def test_make_result_inform_only():
     r = make_result("Memory", "inform-only", action="none")
     assert r["risk"] == "inform-only"
     assert r["action"] == "none"
+
+def test_no_two_modules_share_a_category_name():
+    """The browser keys its lists by category, so a second module would replace the first."""
+    owners: dict[str, set[str]] = {}
+    for source in (Path(__file__).parent.parent / "modules").glob("*.py"):
+        for node in ast.walk(ast.parse(source.read_text())):
+            if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "make_result":
+                name = node.args[0]
+                assert isinstance(name, ast.Constant), f"{source.name}: write the category name literally"
+                owners.setdefault(name.value, set()).add(source.stem)
+    assert len(owners) > 10
+    assert {name: mods for name, mods in owners.items() if len(mods) > 1} == {}
 
 def test_make_item():
     from modules.base import make_item

@@ -183,6 +183,9 @@ def make_result(
     items: list | None = None,
 ) -> dict:
     items = items or []
+    # The browser refuses a delete by action alone, so the "trash" default must never reach it.
+    if risk == "inform-only":
+        action = "none"
     return {
         "category": category,
         "risk": risk,

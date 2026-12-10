@@ -9,6 +9,7 @@ import pytest
 import cleaner
 import main
 import reviewer
+from modules.base import make_item, make_result
 
 
 def result(category, risk, action, items, suggestion=""):
@@ -143,6 +144,18 @@ def test_information_only_categories_cannot_be_deleted(scanned):
     client, _ = scanned
     with patch("reviewer.cleaner_mod.clean_items") as clean:
         resp = post(client, "/api/delete", {"tab": "Memory", "paths": ["memory"]})
+    assert resp.status_code == 400
+    clean.assert_not_called()
+
+
+def test_an_information_only_result_that_names_no_action_cannot_be_deleted(tmp_path):
+    info = make_result("Info", "inform-only", items=[make_item("/Applications/X.app", 1, "X")])
+    with patch("reviewer.RESULTS_PATH", tmp_path / "r.json"), \
+         patch("reviewer.cleaner_mod.clean_items", return_value=cleaner.CleanResult()) as clean:
+        client = reviewer._make_app({}, scan=lambda name: info, modules=["info"]).test_client()
+        post(client, "/api/scan")
+        wait_for_scan(client)
+        resp = post(client, "/api/delete", {"tab": "Info", "paths": ["/Applications/X.app"]})
     assert resp.status_code == 400
     clean.assert_not_called()
 
