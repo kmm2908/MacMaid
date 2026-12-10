@@ -14,6 +14,7 @@ Every MacMaid scan module follows the same contract: expose `scan() -> dict` ret
 ```python
 # modules/module_name.py
 import os
+import time
 
 import config as cfg
 from modules.base import make_result, make_item, is_removable
@@ -23,19 +24,25 @@ ROOT = os.path.expanduser("~/Library/Example")
 
 def scan() -> dict:
     min_days = cfg.get("old_file_days")  # always read config inside scan(), never at module level
+    cutoff = time.time() - min_days * 86400
     items = []
     if os.path.isdir(ROOT):
         for entry in os.scandir(ROOT):
-            if entry.is_file(follow_symlinks=False) and is_removable(entry.path):
-                # ... apply the module's own rule here (age from min_days, etc.) ...
+            try:
+                if not entry.is_file(follow_symlinks=False) or not is_removable(entry.path):
+                    continue
+                info = entry.stat(follow_symlinks=False)
+            except OSError:
+                continue  # gone or unreadable since the listing: skip it, keep scanning
+            if info.st_mtime < cutoff:  # the module's own rule
                 items.append(make_item(
                     entry.path,
-                    entry.stat().st_size,  # bytes
+                    info.st_size,  # bytes
                     entry.name,
-                    meta={},               # optional extra fields
+                    meta={},       # optional extra fields
                 ))
     return make_result(
-        "Example",          # category name shown to the user
+        "Example",          # category name shown to the user; no other module may use it
         "review",           # "safe" | "review" | "inform-only"
         action="trash",     # "trash" | "empty-trash" | "none"
         suggestion=f"Found {len(items)} files",
@@ -51,6 +58,10 @@ def scan() -> dict:
 | `"safe"` | `"empty-trash"` | The Trash module only: permanent deletion of old Trash |
 | `"review"` | `"trash"` | Shown in the browser page for the user to decide |
 | `"inform-only"` | `"none"` | Report only, never delete |
+
+Pass `action="none"` with `"inform-only"`; `make_result()` forces it, because the default is `"trash"`.
+
+Category names must be unique across modules, written as literal strings: the browser keys its lists by category, so a second one replaces the first. `tests/test_base.py` checks this.
 
 ## Registering the Module
 
@@ -75,18 +86,23 @@ Point the module's root at `tmp_path` so a test never reads real folders.
 
 ```python
 # tests/test_module_name.py
+import os
+import time
 from unittest.mock import patch
 
 from modules import module_name
 
 
-def test_scan_offers_a_file(tmp_path):
-    (tmp_path / "a.bin").write_text("data")
+def test_scan_offers_only_old_files(tmp_path):
+    (tmp_path / "old.bin").write_text("data")
+    (tmp_path / "recent.bin").write_text("data")
+    long_ago = time.time() - 200 * 86400
+    os.utime(tmp_path / "old.bin", (long_ago, long_ago))
     with patch("modules.module_name.ROOT", str(tmp_path)), \
          patch("modules.module_name.cfg.get", return_value=180):
         result = module_name.scan()
     assert (result["risk"], result["action"]) == ("review", "trash")
-    assert [i["label"] for i in result["items"]] == ["a.bin"]
+    assert [i["label"] for i in result["items"]] == ["old.bin"]
 
 
 def test_scan_missing_root(tmp_path):
@@ -101,7 +117,7 @@ Run tests: `/Library/Frameworks/Python.framework/Versions/3.12/bin/python3 -m py
 
 - **Thermal module** (`thermal.py`): requires passwordless sudo — check with `_has_passwordless_sudo()` and return `inform-only` if unavailable
 - **Review page**: a new `review` category gets Name/Path/Size; add to `COLS`/`NOTES`/`CONFIRMS` in `reviewer.py` for more
-- **inform-only modules**: never passed to the cleaner
+- **inform-only modules**: `action="none"`, so neither the browser nor a clean can delete their items
 
 ## Common Mistakes
 
