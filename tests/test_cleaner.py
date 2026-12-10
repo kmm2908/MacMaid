@@ -145,7 +145,7 @@ def test_a_failed_trash_emptying_names_what_could_not_be_removed(tmp_path, monke
     stuck.write_bytes(b"x")
     os.utime(stuck, (0, 0))
 
-    def refuse(path):
+    def refuse(path, **kwargs):
         raise PermissionError("Operation not permitted")
 
     monkeypatch.setattr(cleaner.os, "remove", refuse)

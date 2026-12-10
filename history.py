@@ -1,3 +1,4 @@
+import fcntl
 import json
 import os
 from datetime import datetime
@@ -16,13 +17,16 @@ def record(clean_result, dry_run: bool = False) -> None:
         "bytes_freed": clean_result.bytes_freed,
         "errors": clean_result.errors,
     }
-    entries = load()
-    entries.append(entry)
-    entries = entries[-MAX_ENTRIES:]
     try:
         Path(HISTORY_PATH).parent.mkdir(parents=True, exist_ok=True)
-        with open(HISTORY_PATH, "w") as f:
-            json.dump(entries, f, indent=2)
+        # The nightly clean and the hourly check can record at the same moment.
+        with open(f"{HISTORY_PATH}.lock", "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            entries = [*load(), entry][-MAX_ENTRIES:]
+            part = f"{HISTORY_PATH}.part"
+            with open(part, "w") as f:
+                json.dump(entries, f, indent=2)
+            os.replace(part, HISTORY_PATH)  # a reader sees the old file or the new, never half
     except OSError:
         pass
 

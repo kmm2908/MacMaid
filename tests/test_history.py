@@ -1,4 +1,6 @@
 import json
+import threading
+import time
 from unittest.mock import patch
 from cleaner import CleanResult
 import history
@@ -56,3 +58,34 @@ def test_format_history_shows_entries(tmp_path):
     assert "5 items" in out
     assert "2 MB" in out
     assert "1 error" in out
+
+
+def test_two_runs_recording_at_once_both_survive(tmp_path):
+    """The nightly clean and the hourly check can finish in the same moment."""
+    real_load = history.load
+
+    def slow_load():
+        entries = real_load()
+        time.sleep(0.2)  # long enough for the other writer to read, if nothing stops it
+        return entries
+
+    with patch("history.HISTORY_PATH", str(tmp_path / "history.json")), \
+         patch("history.load", slow_load):
+        writers = [threading.Thread(target=history.record, args=(CleanResult(moved=n),)) for n in (1, 2)]
+        for writer in writers:
+            writer.start()
+        for writer in writers:
+            writer.join(timeout=10)
+        assert sorted(e["items_cleaned"] for e in real_load()) == [1, 2]
+
+
+def test_a_write_that_fails_part_way_leaves_the_old_history(tmp_path):
+    def half_a_write(data, f, **kwargs):
+        f.write("[{")
+        raise OSError(28, "No space left on device")
+
+    with patch("history.HISTORY_PATH", str(tmp_path / "history.json")):
+        history.record(CleanResult(moved=4))
+        with patch("history.json.dump", half_a_write):
+            history.record(CleanResult(moved=9))
+        assert [e["items_cleaned"] for e in history.load()] == [4]

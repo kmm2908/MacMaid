@@ -2,6 +2,7 @@ import errno
 import filecmp
 import os
 import shutil
+import stat
 import time
 from dataclasses import dataclass, field
 from datetime import date
@@ -97,6 +98,21 @@ def _entry_size(path: str) -> int:
     return total
 
 
+def _open_trash(trash_dir: str) -> int:
+    """Open a Trash folder, refusing one reached through a link.
+
+    A volume can carry a .Trashes, or a folder inside it, that points at any
+    folder on the Mac. Deleting through the returned handle also means swapping
+    the folder for a link afterwards redirects nothing.
+    """
+    path = os.path.normpath(trash_dir)  # a trailing slash would follow the link
+    parent = os.path.dirname(path)
+    checked = [path, parent] if os.path.basename(parent) == ".Trashes" else [path]
+    if any(stat.S_ISLNK(os.lstat(p).st_mode) for p in checked):
+        raise OSError("not emptied: it is a link, so what it points to is not the Trash")
+    return os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+
+
 def empty_trash(trash_dir: str, older_than_days: int = DEFAULT_TRASH_RETENTION_DAYS,
                 failures: list | None = None) -> tuple[int, int, int]:
     """Permanently remove entries binned more than `older_than_days` ago.
@@ -109,33 +125,41 @@ def empty_trash(trash_dir: str, older_than_days: int = DEFAULT_TRASH_RETENTION_D
     `failures` as (path, message).
     """
     removed = freed = errors = 0
-    if not os.path.isdir(trash_dir):
-        return (0, 0, 0)
-    cutoff = time.time() - (older_than_days * 86400)
     failures = [] if failures is None else failures
     try:
-        names = os.listdir(trash_dir)
+        handle = _open_trash(trash_dir)
+    except FileNotFoundError:
+        return (0, 0, 0)
     except OSError as e:
         failures.append((trash_dir, str(e)))
         return (0, 0, 1)
-    for name in names:
-        path = os.path.join(trash_dir, name)
+    cutoff = time.time() - (older_than_days * 86400)
+    try:
         try:
-            if not binned_before(path, cutoff):
-                continue
-            size = _entry_size(path)
-            # Sizing takes time; the entry may have been written to or replaced
-            if not binned_before(path, cutoff):
-                continue
-            if os.path.isdir(path) and not os.path.islink(path):
-                shutil.rmtree(path)
-            else:
-                os.remove(path)
-            removed += 1
-            freed += size
+            names = os.listdir(trash_dir)
         except OSError as e:
-            errors += 1
-            failures.append((path, str(e)))
+            failures.append((trash_dir, str(e)))
+            return (0, 0, 1)
+        for name in names:
+            path = os.path.join(trash_dir, name)
+            try:
+                if not binned_before(path, cutoff):
+                    continue
+                size = _entry_size(path)
+                # Sizing takes time; the entry may have been written to or replaced
+                if not binned_before(path, cutoff):
+                    continue
+                if stat.S_ISDIR(os.stat(name, dir_fd=handle, follow_symlinks=False).st_mode):
+                    shutil.rmtree(name, dir_fd=handle)
+                else:
+                    os.remove(name, dir_fd=handle)
+                removed += 1
+                freed += size
+            except OSError as e:
+                errors += 1
+                failures.append((path, str(e)))
+    finally:
+        os.close(handle)
     return (removed, freed, errors)
 
 
