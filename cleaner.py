@@ -7,12 +7,13 @@ import stat
 import time
 import uuid
 from dataclasses import dataclass, field
+from collections.abc import Callable
 from datetime import date
 from pathlib import Path
 from send2trash import send2trash
 
 from modules import dev_junk
-from modules.base import binned_before, is_in_use, newest_mtime, open_file_names, tree_state
+from modules.base import added_time, binned_before, is_in_use, newest_mtime, open_file_names, tree_state
 from modules.downloads import is_protected
 
 DEFAULT_TRASH_RETENTION_DAYS = 7
@@ -166,7 +167,8 @@ def _delete_checked(name: str, checked: os.stat_result, cutoff: float, dir_fd: i
 
 
 def empty_trash(trash_dir: str, older_than_days: int = DEFAULT_TRASH_RETENTION_DAYS,
-                failures: list | None = None) -> tuple[int, int, int]:
+                failures: list | None = None,
+                enough: Callable[[], bool] | None = None) -> tuple[int, int, int]:
     """Permanently remove entries binned more than `older_than_days` ago.
 
     Deletes the CONTENTS, never the trash folder itself — macOS recreates it,
@@ -175,6 +177,9 @@ def empty_trash(trash_dir: str, older_than_days: int = DEFAULT_TRASH_RETENTION_D
 
     Everything is listed, aged, sized and deleted through one handle on the
     folder, so what is checked is what gets deleted even if the path is swapped.
+
+    With `enough`, entries go oldest-binned first and removal stops as soon as
+    it returns True (it is asked before each one).
 
     Returns (removed, bytes_freed, errors). Each error is also added to
     `failures` as (path, message).
@@ -195,7 +200,11 @@ def empty_trash(trash_dir: str, older_than_days: int = DEFAULT_TRASH_RETENTION_D
         except OSError as e:
             failures.append((trash_dir, str(e)))
             return (0, 0, 1)
+        if enough is not None:
+            names.sort(key=lambda n: added_time(n, handle) or float("inf"))
         for name in names:
+            if enough is not None and enough():
+                break
             path = os.path.join(trash_dir, name)
             try:
                 if not binned_before(name, cutoff, handle):

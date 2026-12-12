@@ -555,3 +555,75 @@ def test_alert_says_old_trash_is_emptied_daily(tmp_path):
     body = send.call_args.args[1]
     assert "binned more than 7 days ago once a day" in body
     assert "MacMaid only empties what has been there over 7 days" in send.call_args.kwargs["action"]
+
+
+def _low_space_check(bins, tmp_path, free_values):
+    """check() with free space read from `free_values`, each trash removal moving it to the next value."""
+    sent = []
+    deleted = []
+    real = sw.cleaner._delete_checked
+
+    def counting(name, *a, **k):
+        ok = real(name, *a, **k)
+        if ok:
+            deleted.append(name)
+        return ok
+
+    def free():
+        return free_values[min(len(deleted), len(free_values) - 1)] if len(free_values) > 1 else free_values[0]
+
+    with patch.object(sw, "STATE_PATH", tmp_path / "state.json"), \
+            patch.object(sw.cleaner, "added_time", lambda p, dir_fd=None: os.stat(p, dir_fd=dir_fd, follow_symlinks=False).st_mtime), \
+            patch.object(sw.cleaner, "_delete_checked", counting), \
+            patch.object(sw, "free_bytes", free), \
+            patch.object(sw, "top_users", return_value=[]), \
+            patch.object(sw, "notify", return_value=True), \
+            patch.object(sw.emailer, "send_report", side_effect=lambda *a, **k: sent.append((a, k)) or True):
+        level = sw.check(NOW.replace(hour=1))
+    return level, sent, deleted
+
+
+def test_low_space_empties_two_day_old_trash_oldest_first_and_stops_when_enough(bins, tmp_path):
+    # home-trash holds old-folder (10 days) and five-days (5 days); enough after the first removal
+    level, sent, deleted = _low_space_check(bins, tmp_path, [20 * GB, 30 * GB])
+    assert deleted == ["old-folder"]
+    assert sorted(os.listdir(bins[0])) == ["five-days", "new"]
+    assert (bins[1] / "old-folder").exists()
+    assert level == "ok" and sent == []
+
+
+def test_low_space_still_low_after_emptying_emails_with_what_was_freed(bins, tmp_path):
+    level, sent, deleted = _low_space_check(bins, tmp_path, [20 * GB])
+    assert deleted == ["old-folder", "five-days", "old-folder", "five-days"]
+    assert level == "warn" and len(sent) == 1
+    assert "this run removed 4 item(s), 0.0 GB" in sent[0][0][1]
+    for d in bins:
+        assert "new" in os.listdir(d)
+
+
+def test_enough_space_keeps_the_seven_day_rule(bins, tmp_path):
+    level, sent, deleted = _low_space_check(bins, tmp_path, [60 * GB])
+    assert level == "ok" and deleted == []
+    assert "five-days" in os.listdir(bins[0])
+
+
+def test_low_space_leaves_another_volumes_trash_to_the_seven_day_rule(bins, tmp_path):
+    real_stat = os.stat
+    other = str(bins[1])
+
+    def stat(path, *a, **k):
+        info = real_stat(path, *a, **k)
+        if str(path) == other:
+            return os.stat_result((*info[:2], info.st_dev + 1, *info[3:]))
+        return info
+
+    with patch.object(sw.os, "stat", stat):
+        level, sent, deleted = _low_space_check(bins, tmp_path, [20 * GB])
+    assert (bins[1] / "old-folder").exists() and (bins[1] / "five-days").exists()
+    assert not (bins[0] / "five-days").exists()
+
+
+@pytest.mark.parametrize("warn", [float("inf"), 1e9])
+def test_an_absurd_warning_line_never_purges_the_trash(bins, warn):
+    result = sw._empty_trash_for_space(warn)
+    assert result.moved == 0 and (bins[0] / "five-days").exists()

@@ -1,5 +1,6 @@
 """Hourly low-storage check: alert before macOS starts force-quitting apps to free space."""
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -18,6 +19,8 @@ from modules.trash import trash_dirs
 GB = 1_000_000_000
 STATE_PATH = Path.home() / "Library" / "Logs" / "mac-maid-storage-state.json"
 TRASH_STATE_PATH = Path.home() / "Library" / "Logs" / "mac-maid-trash-emptied.json"
+MAX_WARN_GB = 2000  # a hand-edited larger line would make every low-space run purge
+LOW_SPACE_TRASH_DAYS = 2  # when space is under the warning line, Trash older than this goes
 TRASH_EMPTY_HOUR = 2  # the hour the nightly clean used to empty it
 DU_TIMEOUT_SECONDS = 120
 # Folders macOS refuses outright without Full Disk Access
@@ -213,7 +216,7 @@ def _gb(n: float) -> str:
     return f"{n / GB:.1f} GB"
 
 
-def _alert(current: str, free: int) -> bool:
+def _alert(current: str, free: int, cleaned: cleaner.CleanResult | None = None) -> bool:
     to = cfg.get("email_report_to") or ""
     if not to:
         # A blank address means no email. The banner is then the whole alert.
@@ -229,12 +232,22 @@ def _alert(current: str, free: int) -> bool:
     lines += [f"  {name}: {_size_text(measure)}" for name, measure in users]
     lines += ["", f"MacMaid empties anything binned more than {retention} days ago once a day; "
                   "newer items stay until you empty the Trash yourself."]
+    lines += [f"Below {_gb(_setting('storage_warn_gb') * GB)} free it first empties Trash entries binned more than "
+              f"{LOW_SPACE_TRASH_DAYS} days ago, oldest first"
+              + _low_space_outcome(cleaned)]
     if any(name in PROTECTED_FOLDERS and measure.refused for name, measure in users):
         lines += ["", "macOS blocks this hourly check from some folders. You can leave it that way.", *_access_lines()]
     lines += _snapshot_lines()
     lines += ["", "Below about 10 GB macOS starts force-quitting apps to reclaim space."]
     kind = {"urgent": todo} if current == "urgent" else {"action": todo}
     return emailer.send_report(subject, "\n".join(lines), to, **kind)
+
+
+def _low_space_outcome(cleaned: cleaner.CleanResult | None) -> str:
+    if cleaned is None or not (cleaned.moved or cleaned.errors):
+        return ", and it found nothing to remove."
+    text = f" (this run removed {cleaned.moved} item(s), {_gb(cleaned.bytes_freed)}"
+    return text + (f"; {cleaned.errors} could not be removed, see the error log)." if cleaned.errors else ").")
 
 
 def retention_days() -> int:
@@ -290,15 +303,50 @@ def empty_old_trash(now: datetime) -> cleaner.CleanResult | None:
     return result
 
 
+def _empty_trash_for_space(warn_gb: float) -> cleaner.CleanResult:
+    """Under the warning line: remove Trash entries older than LOW_SPACE_TRASH_DAYS, oldest first, until free space is back above it."""
+    result = cleaner.CleanResult()
+    if not math.isfinite(warn_gb) or warn_gb > MAX_WARN_GB:
+        return result
+    unlisted: list[str] = []
+    main_disk = os.stat(HOME).st_dev
+    for trash_dir in trash_dirs(unlisted):
+        try:
+            # Another volume's Trash cannot free the main disk: only the seven-day rule applies there.
+            if os.stat(trash_dir).st_dev != main_disk:
+                continue
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            result.error_paths.append((trash_dir, str(exc)))
+            continue
+        removed, freed, _ = cleaner.empty_trash(trash_dir, LOW_SPACE_TRASH_DAYS, result.error_paths,
+                                                enough=lambda: free_bytes() >= warn_gb * GB)
+        result.moved += removed
+        result.bytes_freed += freed
+    result.error_paths += [(path, "could not be listed") for path in unlisted]
+    result.errors = len(result.error_paths)
+    cleaner.log_errors(result)
+    if result.moved or result.errors:
+        history.record(result)
+    return result
+
+
 def check(now: datetime | None = None) -> str:
     now = now or datetime.now()
     empty_old_trash(now)
     free = free_bytes()
-    current = level(free, _setting("storage_warn_gb"), _setting("storage_urgent_gb"))
+    warn_gb = _setting("storage_warn_gb")
+    current = level(free, warn_gb, _setting("storage_urgent_gb"))
+    cleaned = None
+    if current != "ok":
+        cleaned = _empty_trash_for_space(warn_gb)
+        free = free_bytes()
+        current = level(free, warn_gb, _setting("storage_urgent_gb"))
     state = _load_state()
     if current == "ok":
         _save_state({"level": "ok"})
         return current
-    if should_alert(current, state, now, _setting("storage_realert_hours")) and _alert(current, free):
+    if should_alert(current, state, now, _setting("storage_realert_hours")) and _alert(current, free, cleaned):
         _save_state({"level": current, "alerted_at": now.isoformat()})
     return current
