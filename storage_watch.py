@@ -23,6 +23,9 @@ MAX_WARN_GB = 2000  # a hand-edited larger line would make every low-space run p
 LOW_SPACE_TRASH_DAYS = 2  # when space is under the warning line, Trash older than this goes
 TRASH_EMPTY_HOUR = 2  # the hour the nightly clean used to empty it
 DU_TIMEOUT_SECONDS = 120
+TMUTIL = "/usr/bin/tmutil"
+THIN_TIMEOUT_SECONDS = 120
+THIN_URGENCY = "4"  # tmutil's highest: it takes 1-4
 # Folders macOS refuses outright without Full Disk Access
 PROTECTED_FOLDERS = {"Trash", "Mail", "iPhone backups"}
 SEVERITY = {"ok": 0, "warn": 1, "urgent": 2}
@@ -216,7 +219,7 @@ def _gb(n: float) -> str:
     return f"{n / GB:.1f} GB"
 
 
-def _alert(current: str, free: int, cleaned: cleaner.CleanResult | None = None) -> bool:
+def _alert(current: str, free: int, cleaned: cleaner.CleanResult | None = None, thinned: bool = True) -> bool:
     to = cfg.get("email_report_to") or ""
     if not to:
         # A blank address means no email. The banner is then the whole alert.
@@ -232,9 +235,11 @@ def _alert(current: str, free: int, cleaned: cleaner.CleanResult | None = None) 
     lines += [f"  {name}: {_size_text(measure)}" for name, measure in users]
     lines += ["", f"MacMaid empties anything binned more than {retention} days ago once a day; "
                   "newer items stay until you empty the Trash yourself."]
-    lines += [f"Below {_gb(_setting('storage_warn_gb') * GB)} free it first empties Trash entries binned more than "
-              f"{LOW_SPACE_TRASH_DAYS} days ago, oldest first"
+    lines += [f"Below {_gb(_setting('storage_warn_gb') * GB)} free it first asks macOS to thin local Time Machine "
+              f"snapshots, then empties Trash entries binned more than {LOW_SPACE_TRASH_DAYS} days ago, oldest first"
               + _low_space_outcome(cleaned)]
+    if not thinned:
+        lines += ["MacMaid could not thin the local Time Machine snapshots this time."]
     if any(name in PROTECTED_FOLDERS and measure.refused for name, measure in users):
         lines += ["", "macOS blocks this hourly check from some folders. You can leave it that way.", *_access_lines()]
     lines += _snapshot_lines()
@@ -303,6 +308,26 @@ def empty_old_trash(now: datetime) -> cleaner.CleanResult | None:
     return result
 
 
+def _thin_snapshots_for_space(warn_gb: float, free: int) -> bool:
+    """Ask macOS to delete local Time Machine snapshots, which hold the space of files already deleted.
+
+    False if it was asked and did not do it cleanly. External backups are not touched.
+    """
+    if not math.isfinite(warn_gb) or warn_gb > MAX_WARN_GB or free >= warn_gb * GB:
+        return True
+    command = [TMUTIL, "thinlocalsnapshots", "/", str(math.ceil(warn_gb * GB - free)), THIN_URGENCY]
+    try:
+        done = subprocess.run(command, capture_output=True, text=True, errors="replace",
+                              timeout=THIN_TIMEOUT_SECONDS, check=False)
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        print(f"storage_watch: snapshot thinning failed: {exc}")
+        return False
+    if done.returncode != 0:
+        print(f"storage_watch: snapshot thinning failed (exit {done.returncode}): {done.stderr.strip()}")
+        return False
+    return True
+
+
 def _empty_trash_for_space(warn_gb: float) -> cleaner.CleanResult:
     """Under the warning line: remove Trash entries older than LOW_SPACE_TRASH_DAYS, oldest first, until free space is back above it."""
     result = cleaner.CleanResult()
@@ -339,14 +364,16 @@ def check(now: datetime | None = None) -> str:
     warn_gb = _setting("storage_warn_gb")
     current = level(free, warn_gb, _setting("storage_urgent_gb"))
     cleaned = None
+    thinned = True
     if current != "ok":
-        cleaned = _empty_trash_for_space(warn_gb)
+        thinned = _thin_snapshots_for_space(warn_gb, free)
+        cleaned = _empty_trash_for_space(warn_gb)  # removes nothing if thinning was enough
         free = free_bytes()
         current = level(free, warn_gb, _setting("storage_urgent_gb"))
     state = _load_state()
     if current == "ok":
         _save_state({"level": "ok"})
         return current
-    if should_alert(current, state, now, _setting("storage_realert_hours")) and _alert(current, free, cleaned):
+    if should_alert(current, state, now, _setting("storage_realert_hours")) and _alert(current, free, cleaned, thinned):
         _save_state({"level": current, "alerted_at": now.isoformat()})
     return current

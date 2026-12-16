@@ -97,6 +97,11 @@ the Trash first and then the largest folders; below `storage_urgent_gb` the emai
 urgent. It alerts once per level, again sooner only if things get worse, and repeats after
 `storage_realert_hours`. State lives in `~/Library/Logs/mac-maid-storage-state.json`.
 
+Before it emails, it asks macOS to thin the local Time Machine snapshots
+(`tmutil thinlocalsnapshots`), which can hold the space of files already deleted; an external
+backup is not touched. If that is not enough it empties Trash entries binned more than 2 days
+ago, oldest first, and it only emails if the disk is still low after both.
+
 The scheduled check runs through a small app, `~/.local/share/MacMaid Storage Check.app`, which
 `--schedule` builds. It cannot read the Trash, Mail or iPhone backups until that app has Full Disk
 Access (System Settings > Privacy & Security > Full Disk Access, click +, press Cmd+Shift+G and paste

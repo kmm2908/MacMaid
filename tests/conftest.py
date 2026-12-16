@@ -3,6 +3,7 @@ import os
 import pytest
 
 import cleaner
+import storage_watch
 from modules import base
 from modules.dev_junk import _GIT_ENV_STRIP
 
@@ -31,6 +32,12 @@ def tree_trash(tmp_path_factory, monkeypatch):
 
     monkeypatch.setattr(cleaner, "_move_to_trash", move)
     return bin_dir
+
+
+@pytest.fixture(autouse=True)
+def _no_real_snapshot_thinning(tmp_path_factory, monkeypatch):
+    """A low-space check in a test must never delete the developer's Time Machine snapshots."""
+    monkeypatch.setattr(storage_watch, "TMUTIL", str(tmp_path_factory.mktemp("no-tmutil") / "tmutil"))
 
 
 @pytest.fixture

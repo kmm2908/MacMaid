@@ -31,6 +31,7 @@ base.LSOF = [*base.LSOF, "-a", "-p", str(os.getpid())]  # not every program on t
 login_items._run_osascript = lambda: ""
 thermal._has_passwordless_sudo = lambda: False
 main.cleaner_mod.ERROR_LOG_PATH = main.Path(ROOT) / "error.log"
+storage_watch.TMUTIL = os.path.join(ROOT, "bin", "tmutil")  # never thin the real snapshots
 storage_watch.TRASH_EMPTY_HOUR = 0  # the e2e may run before 02:00; the unit tests pin the hour
 
 

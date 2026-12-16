@@ -8,6 +8,7 @@ installed sender's help lists every option used.
 """
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -38,6 +39,9 @@ def root(tmp_path: Path) -> Path:
     osascript.parent.mkdir()
     osascript.write_text('#!/bin/sh\nprintf "%s\\n" "$2" >> "$MM_ROOT/notified"\n')
     osascript.chmod(0o755)
+    tmutil = root / "bin" / "tmutil"
+    tmutil.write_text('#!/bin/sh\necho "$@" >> "$MM_ROOT/tmutil"\n')
+    tmutil.chmod(0o755)
     return root
 
 
@@ -91,10 +95,18 @@ def test_low_disk_emails_and_notifies_once(root: Path, urgent_gb: float, level: 
     assert saved_level(root) == level
 
 
+def test_low_disk_asks_tmutil_to_thin_snapshots(root: Path) -> None:
+    # A line 50 GB above the real reading: ALWAYS is over the ceiling that refuses an absurd one.
+    run_check(root, shutil.disk_usage("/").free / 1e9 + 50, NEVER)
+
+    assert "thinlocalsnapshots / " in (root / "tmutil").read_text()
+
+
 def test_enough_space_sends_nothing(root: Path) -> None:
     run_check(root, NEVER, NEVER)
 
     assert sent(root) == [] and not (root / "notified").exists()
+    assert not (root / "tmutil").exists()  # nothing thinned
     assert saved_level(root) == "ok"
 
 

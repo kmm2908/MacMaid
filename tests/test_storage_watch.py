@@ -338,7 +338,7 @@ def test_alert_mentions_local_time_machine_snapshots():
 
 
 def test_alert_is_silent_about_snapshots_when_there_are_none():
-    assert "snapshot" not in _body([], snapshots=0)
+    assert "snapshot(s) on this disk" not in _body([], snapshots=0)
 
 
 def test_alert_says_when_snapshots_could_not_be_checked():
@@ -423,6 +423,7 @@ def test_a_blank_address_alert_whose_banner_failed_is_retried(tmp_path):
     state_path = tmp_path / "state.json"
     with patch.object(sw, "STATE_PATH", state_path), \
          patch.object(sw, "free_bytes", return_value=20 * GB), \
+         patch.object(sw, "_thin_snapshots_for_space", return_value=True), \
          patch.object(sw.subprocess, "run", return_value=subprocess.CompletedProcess([], 1, "", "no")) as run, \
          patch.object(sw.cfg, "get", side_effect=lambda k: "" if k == "email_report_to" else sw.cfg.DEFAULTS[k]):
         sw.check(now=NOW)
@@ -627,3 +628,78 @@ def test_low_space_leaves_another_volumes_trash_to_the_seven_day_rule(bins, tmp_
 def test_an_absurd_warning_line_never_purges_the_trash(bins, warn):
     result = sw._empty_trash_for_space(warn)
     assert result.moved == 0 and (bins[0] / "five-days").exists()
+
+
+@pytest.fixture
+def tmutil(tmp_path, monkeypatch):
+    """A stand-in tmutil that records how it was called."""
+    calls = tmp_path / "tmutil-calls"
+    stub = tmp_path / "tmutil"
+    stub.write_text(f'#!/bin/sh\necho "$@" >> "{calls}"\n')
+    stub.chmod(0o755)
+    monkeypatch.setattr(sw, "TMUTIL", str(stub), raising=False)
+    return lambda: calls.read_text().splitlines() if calls.exists() else []
+
+
+def test_low_space_thins_snapshots_before_emptying_trash(bins, tmp_path, tmutil):
+    seen = []
+
+    def empty(warn_gb):
+        seen.append(tmutil())
+        return sw.cleaner.CleanResult()
+
+    with patch.object(sw, "_empty_trash_for_space", empty):
+        _low_space_check(bins, tmp_path, [20 * GB])
+    assert seen == [[f"thinlocalsnapshots / {5 * GB} 4"]]
+
+
+def test_thinning_that_frees_enough_keeps_the_trash_and_sends_nothing(bins, tmp_path, tmutil):
+    def free():
+        return 60 * GB if tmutil() else 16 * GB
+
+    with patch.object(sw, "STATE_PATH", tmp_path / "state.json"), \
+            patch.object(sw, "free_bytes", free), \
+            patch.object(sw, "notify") as banner, \
+            patch.object(sw.emailer, "send_report") as send:
+        assert sw.check(NOW.replace(hour=1)) == "ok"
+    assert "five-days" in os.listdir(bins[0]) and "old-folder" in os.listdir(bins[0])
+    send.assert_not_called()
+    banner.assert_not_called()
+
+
+def test_enough_space_never_thins_snapshots(bins, tmp_path, tmutil):
+    _low_space_check(bins, tmp_path, [60 * GB])
+    assert tmutil() == []
+
+
+@pytest.mark.parametrize("warn", [float("inf"), 1e9])
+def test_an_absurd_warning_line_never_thins_snapshots(tmutil, warn):
+    sw._thin_snapshots_for_space(warn, 20 * GB)
+    assert tmutil() == []
+
+
+@pytest.mark.parametrize("script", ["#!/bin/sh\necho nope >&2\nexit 1\n", "#!/bin/sh\nexec sleep 5\n", None])
+def test_thinning_that_fails_is_logged_and_the_trash_and_alert_still_happen(tmp_path, monkeypatch, capsys, script):
+    stub = tmp_path / "broken-tmutil"
+    if script:
+        stub.write_text(script)
+        stub.chmod(0o755)
+    monkeypatch.setattr(sw, "TMUTIL", str(stub))
+    monkeypatch.setattr(sw, "THIN_TIMEOUT_SECONDS", 0.5)
+    with patch.object(sw, "STATE_PATH", tmp_path / "state.json"), \
+            patch.object(sw, "free_bytes", return_value=20 * GB), \
+            patch.object(sw, "top_users", return_value=[]), \
+            patch.object(sw, "notify", return_value=True), \
+            patch.object(sw, "_empty_trash_for_space", return_value=sw.cleaner.CleanResult()) as empty, \
+            patch.object(sw.emailer, "send_report", return_value=True) as send:
+        assert sw.check(NOW) == "warn"
+    empty.assert_called_once()
+    assert "could not thin the local Time Machine snapshots" in send.call_args.args[1]
+    assert "snapshot thinning failed" in capsys.readouterr().out
+
+
+def test_alert_says_snapshots_are_thinned_before_the_trash_is_touched(tmp_path, tmutil):
+    _, sent, _, _ = _run_check(tmp_path, 20 * GB)
+    body = sent[0][0][1]
+    assert "first asks macOS to thin local Time Machine snapshots, then empties Trash entries" in body
+    assert "could not thin" not in body
