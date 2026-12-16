@@ -1,6 +1,6 @@
 import os
 import pytest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 from modules.caches import scan
 
 def test_scan_finds_cache_dirs(tmp_path):
@@ -149,9 +149,10 @@ def test_open_file_names_never_touches_the_paths_other_programs_have_open():
     listing = b"".join(b"n%s\n" % p for p in (
         b"/Volumes/dead-share/Photos/a.jpg", b"/tmp/x.sock", b"/var/run/y", b"/etc/hosts",
         b"/private/tmp/z", b"/variant/file"))
-    run = subprocess.CompletedProcess([], 0, stdout=listing, stderr=b"")
+    child = MagicMock(returncode=0)
+    child.communicate.return_value = (listing, None)
     touched = AssertionError("open_file_names touched the file system")
-    with patch("modules.base.subprocess.run", return_value=run) as lsof, \
+    with patch("modules.base.subprocess.Popen", return_value=child) as lsof, \
          patch("os.lstat", side_effect=touched), patch("os.stat", side_effect=touched), \
          patch("os.readlink", side_effect=touched):
         names = open_file_names()
@@ -162,12 +163,75 @@ def test_open_file_names_never_touches_the_paths_other_programs_have_open():
         "/private/etc/hosts", "/private/tmp/z", "/variant/file"])
 
 
-def test_a_failed_lsof_run_is_unknown_not_a_partial_answer():
+def test_an_lsof_that_cannot_be_killed_is_abandoned(monkeypatch):
+    """A process stuck on a network share ignores SIGKILL, so waiting for it never returns."""
     import subprocess
+    import sys
+    import time
+    from modules import base
+    children = []
+    real_popen = subprocess.Popen
+
+    class Unkillable(real_popen):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            children.append(self)
+
+        def kill(self):
+            pass
+
+    monkeypatch.setattr(base, "LSOF", [sys.executable, "-c", "import time; time.sleep(20)"])
+    monkeypatch.setattr(base, "LSOF_TIMEOUT_SECONDS", 0.5)
+    monkeypatch.setattr(subprocess, "Popen", Unkillable)
+    started = time.monotonic()
+    try:
+        assert base.open_file_names() is None
+        assert time.monotonic() - started < 10
+        assert [child.poll() for child in children] == [None]
+        assert children[0].stdout.closed
+        assert base.open_file_names() is None
+        assert len(children) == 1
+        real_popen.kill(children[0])
+        children[0].wait()
+        monkeypatch.setattr(base, "LSOF", [sys.executable, "-c", "print('n/private/tmp/back')"])
+        monkeypatch.setattr(base, "LSOF_TIMEOUT_SECONDS", 10)
+        assert base.open_file_names() == ["/private/tmp/back"]
+    finally:
+        for child in children:
+            real_popen.kill(child)
+            child.wait()
+
+
+def test_an_lsof_that_overruns_is_killed_and_reaped(monkeypatch):
+    import subprocess
+    import sys
+    from modules import base
+    children = []
+    real_popen = subprocess.Popen
+
+    def record(*args, **kwargs):
+        children.append(real_popen(*args, **kwargs))
+        return children[-1]
+
+    monkeypatch.setattr(base, "LSOF", [sys.executable, "-c", "import time; time.sleep(20)"])
+    monkeypatch.setattr(base, "LSOF_TIMEOUT_SECONDS", 0.5)
+    monkeypatch.setattr(subprocess, "Popen", record)
+    try:
+        assert base.open_file_names() is None
+        assert [child.returncode for child in children] == [-9]
+    finally:
+        for child in children:
+            child.kill()
+            child.wait()
+
+
+def test_a_failed_lsof_run_is_unknown_not_a_partial_answer():
     from modules.base import open_file_names
-    partial = subprocess.CompletedProcess([], 1, stdout=b"n/tmp/some/file\n", stderr=b"")
-    with patch("modules.base.subprocess.run", return_value=partial):
+    partial = MagicMock(returncode=1)
+    partial.communicate.return_value = (b"n/tmp/some/file\n", None)
+    with patch("modules.base.subprocess.Popen", return_value=partial):
         assert open_file_names() is None
-    whole = subprocess.CompletedProcess([], 0, stdout=b"n/tmp/some/file\n", stderr=b"")
-    with patch("modules.base.subprocess.run", return_value=whole):
+    whole = MagicMock(returncode=0)
+    whole.communicate.return_value = (b"n/tmp/some/file\n", None)
+    with patch("modules.base.subprocess.Popen", return_value=whole):
         assert open_file_names() == [os.path.realpath("/tmp/some/file")]

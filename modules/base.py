@@ -203,6 +203,8 @@ def make_result(
 # Tests narrow this to their own process: a machine-wide run blocks while any program
 # has a file open on a stalled network share.
 LSOF = ["/usr/sbin/lsof", "-n", "-w", "-F", "n"]
+LSOF_TIMEOUT_SECONDS = 120
+_abandoned_lsof: subprocess.Popen[bytes] | None = None
 
 
 def open_file_names() -> list[str] | None:
@@ -213,13 +215,33 @@ def open_file_names() -> list[str] | None:
     A process owned by another user is invisible without root, so a root-owned
     cache folder can still be in use unseen.
     """
+    global _abandoned_lsof
+    if _abandoned_lsof is not None:
+        if _abandoned_lsof.poll() is None:  # still stuck: another would only join it
+            return None
+        _abandoned_lsof = None
+    # Not subprocess.run or `with Popen`: both wait again after the kill, and an lsof
+    # stuck on a network share cannot be killed.
     try:
-        run = subprocess.run(LSOF, capture_output=True, timeout=120)
+        child = subprocess.Popen(LSOF, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+    except OSError:
+        return None
+    try:
+        out, _ = child.communicate(timeout=LSOF_TIMEOUT_SECONDS)
     except (OSError, subprocess.SubprocessError):
         return None
-    if run.returncode != 0:  # a partial listing is not an answer
+    finally:
+        if child.returncode is None:
+            child.kill()
+            if child.stdout:
+                child.stdout.close()
+            try:
+                child.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                _abandoned_lsof = child
+    if child.returncode != 0:  # a partial listing is not an answer
         return None
-    raw = {line[1:] for line in run.stdout.decode("utf-8", "replace").splitlines()
+    raw = {line[1:] for line in out.decode("utf-8", "replace").splitlines()
            if line.startswith("n/")}
     # Never realpath these: they are other programs' files, and an lstat on a stalled
     # network share does not return. The kernel reports them resolved already, bar
