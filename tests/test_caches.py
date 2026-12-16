@@ -142,6 +142,26 @@ def test_clean_leaves_a_cache_folder_alone_when_open_files_cannot_be_read(tmp_pa
     assert (result.in_use_paths, result.changed_paths) == ([str(folder)], [])
 
 
+def test_open_file_names_never_touches_the_paths_other_programs_have_open():
+    """A stat of a file on a stalled network share never returns, and cannot be killed."""
+    import subprocess
+    from modules.base import open_file_names
+    listing = b"".join(b"n%s\n" % p for p in (
+        b"/Volumes/dead-share/Photos/a.jpg", b"/tmp/x.sock", b"/var/run/y", b"/etc/hosts",
+        b"/private/tmp/z", b"/variant/file"))
+    run = subprocess.CompletedProcess([], 0, stdout=listing, stderr=b"")
+    touched = AssertionError("open_file_names touched the file system")
+    with patch("modules.base.subprocess.run", return_value=run) as lsof, \
+         patch("os.lstat", side_effect=touched), patch("os.stat", side_effect=touched), \
+         patch("os.readlink", side_effect=touched):
+        names = open_file_names()
+    # the conftest narrowing only works if the command is read from base.LSOF
+    assert lsof.call_args[0][0][-3:] == ["-a", "-p", str(os.getpid())]
+    assert names == sorted([
+        "/Volumes/dead-share/Photos/a.jpg", "/private/tmp/x.sock", "/private/var/run/y",
+        "/private/etc/hosts", "/private/tmp/z", "/variant/file"])
+
+
 def test_a_failed_lsof_run_is_unknown_not_a_partial_answer():
     import subprocess
     from modules.base import open_file_names

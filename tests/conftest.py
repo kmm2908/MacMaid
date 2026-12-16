@@ -14,6 +14,12 @@ def _error_log_in_tmp(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _lsof_sees_this_process_only(monkeypatch):
+    """A machine-wide lsof hangs the suite while any program is stuck on a network share."""
+    monkeypatch.setattr(base, "LSOF", [*base.LSOF, "-a", "-p", str(os.getpid())])
+
+
+@pytest.fixture(autouse=True)
 def tree_trash(tmp_path_factory, monkeypatch):
     """A fingerprinted tree goes to a throwaway Trash, never the developer's."""
     bin_dir = tmp_path_factory.mktemp("trash")

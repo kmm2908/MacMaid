@@ -27,6 +27,7 @@ logs.SYS_LOG_DIR = os.path.join(ROOT, "syslogs")
 trash.VOLUMES_DIR = os.path.join(ROOT, "volumes")
 base.added_time = lambda path, dir_fd=None: os.stat(
     path, dir_fd=dir_fd, follow_symlinks=False).st_mtime
+base.LSOF = [*base.LSOF, "-a", "-p", str(os.getpid())]  # not every program on the machine
 login_items._run_osascript = lambda: ""
 thermal._has_passwordless_sudo = lambda: False
 main.cleaner_mod.ERROR_LOG_PATH = main.Path(ROOT) / "error.log"

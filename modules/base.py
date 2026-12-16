@@ -200,6 +200,11 @@ def make_result(
     }
 
 
+# Tests narrow this to their own process: a machine-wide run blocks while any program
+# has a file open on a stalled network share.
+LSOF = ["/usr/sbin/lsof", "-n", "-w", "-F", "n"]
+
+
 def open_file_names() -> list[str] | None:
     """Sorted names of every file this user's processes have open (working
     folders and running programs included), from one `lsof` run. None when it
@@ -209,15 +214,18 @@ def open_file_names() -> list[str] | None:
     cache folder can still be in use unseen.
     """
     try:
-        run = subprocess.run(["/usr/sbin/lsof", "-n", "-w", "-F", "n"],
-                             capture_output=True, timeout=120)
+        run = subprocess.run(LSOF, capture_output=True, timeout=120)
     except (OSError, subprocess.SubprocessError):
         return None
     if run.returncode != 0:  # a partial listing is not an answer
         return None
     raw = {line[1:] for line in run.stdout.decode("utf-8", "replace").splitlines()
            if line.startswith("n/")}
-    names = {os.path.realpath(n) for n in raw}
+    # Never realpath these: they are other programs' files, and an lstat on a stalled
+    # network share does not return. The kernel reports them resolved already, bar
+    # socket paths under macOS's three fixed links.
+    names = {os.path.normpath("/private" + n if n.split("/")[1] in ("tmp", "var", "etc") else n)
+             for n in raw}
     return sorted(names) if names else None
 
 
