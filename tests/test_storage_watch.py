@@ -104,7 +104,7 @@ def test_unreadable_state_timestamp_alerts_rather_than_silences():
     assert sw.should_alert("warn", {"level": "warn", "alerted_at": "garbage"}, NOW, 24)
 
 
-def test_top_users_puts_trash_first_then_largest(tmp_path):
+def test_top_users_puts_the_largest_first_trash_included(tmp_path):
     for name, size in (("Trash", 2_000), ("Downloads", 90_000), ("Caches", 300_000)):
         (tmp_path / name).mkdir()
         (tmp_path / name / "blob").write_bytes(b"x" * size)
@@ -113,8 +113,62 @@ def test_top_users_puts_trash_first_then_largest(tmp_path):
     users_cfg = [(n, tmp_path / n) for n in ("Trash", "Downloads", "Caches", "Missing")]
     with patch.object(sw, "SPACE_USERS", users_cfg):
         users = sw.top_users()
-    assert [name for name, _ in users] == ["Trash", "Caches", "Downloads"]
+    assert [name for name, _ in users] == ["Caches", "Downloads", "Trash"]
     assert dict(users)["Caches"].bytes >= 300_000
+
+
+@pytest.mark.parametrize("folder", [
+    ".local/state/videoscribe", ".cache/uv", ".codex",
+    "Library/Application Support/Google/Chrome", ".claude/projects",
+])
+def test_the_folders_that_filled_the_disk_are_measured(folder):
+    assert sw.HOME / folder in [path for _, path in sw.SPACE_USERS]
+
+
+def _todo(users):
+    with patch.object(sw, "top_users", return_value=users), \
+         patch.object(sw.emailer, "send_report", return_value=True) as send, \
+         patch.object(sw, "notify"):
+        sw._alert("warn", 20 * GB)
+    return send.call_args.kwargs["action"]
+
+
+def test_a_small_trash_is_not_what_the_email_asks_for():
+    todo = _todo([("Codex", sw.Measure(18 * GB)), ("Downloads", sw.Measure(5 * GB)), ("Trash", sw.Measure(GB // 2))])
+    assert "Codex" in todo and "18.0 GB" in todo
+    assert "Trash" not in todo
+
+
+def test_a_large_trash_is_offered_with_its_size_then_the_largest_folder():
+    todo = _todo([("Trash", sw.Measure(72 * GB)), ("Codex", sw.Measure(18 * GB))])
+    assert "Empty the Trash (72.0 GB) if nothing in it is still needed" in todo
+    assert "Codex (18.0 GB)" in todo
+
+
+def test_a_trash_that_could_not_be_measured_is_not_recommended():
+    todo = _todo([("Codex", sw.Measure(18 * GB)), ("Trash", sw.Measure(None, complete=False, blocked=True))])
+    assert "Trash" not in todo
+
+
+def test_nothing_measured_names_no_folder():
+    todo = _todo([("Codex", sw.Measure(None, complete=False, timed_out=True))])
+    assert "could not measure" in todo
+    assert "Codex" not in todo and "Trash" not in todo
+
+
+def test_a_partial_reading_too_small_to_state_is_not_called_the_largest():
+    todo = _todo([("Codex", sw.Measure(GB // 20, complete=False, blocked=True))])
+    assert "Codex" not in todo and "could not measure any" in todo
+
+
+def test_a_trash_bigger_than_the_named_folder_but_too_small_to_ask_about_is_allowed_for():
+    todo = _todo([("Trash", sw.Measure(4 * GB)), ("Downloads", sw.Measure(GB))])
+    assert todo == "Look through Downloads (1.0 GB), the largest folder measured apart from the Trash"
+
+
+def test_a_partly_read_folder_is_named_as_a_minimum():
+    todo = _todo([("Codex", sw.Measure(9 * GB, complete=False))])
+    assert "Codex (at least 9.0 GB" in todo
 
 
 def _run_check(tmp_path, free, state=None):
@@ -549,7 +603,7 @@ def test_check_empties_old_trash_before_reading_free_space(bins):
 def test_alert_says_old_trash_is_emptied_daily(tmp_path):
     with patch.object(sw, "STATE_PATH", tmp_path / "s.json"), \
             patch.object(sw, "free_bytes", return_value=20 * GB), \
-            patch.object(sw, "top_users", return_value=[]), \
+            patch.object(sw, "top_users", return_value=[("Trash", sw.Measure(12 * GB))]), \
             patch.object(sw, "notify", return_value=True), \
             patch.object(sw.emailer, "send_report", return_value=True) as send:
         sw.check(NOW)

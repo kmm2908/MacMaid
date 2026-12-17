@@ -86,7 +86,7 @@ def test_low_disk_emails_and_notifies_once(root: Path, urgent_gb: float, level: 
     assert flag in command and other not in command
     assert "free on the main disk" in option(command, "--subject")
     body = option(command, "--body")
-    assert 0 <= body.find("  Trash: ") < body.find("  Downloads: ")  # smaller, still first
+    assert 0 <= body.find("  Downloads: ") < body.find("  Trash: ")  # largest first, Trash included
     [script] = (root / "notified").read_text().splitlines()
     assert script.startswith("display notification ") and "disk nearly full" in script
     compiled = subprocess.run(["osacompile", "-o", str(root / "banner.scpt"), "-e", script],

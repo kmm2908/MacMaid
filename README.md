@@ -92,8 +92,9 @@ rather than counting it as nothing old.
 python main.py --storage-check
 ```
 
-Below `storage_warn_gb` free on the main disk it emails you and shows a notification, naming
-the Trash first and then the largest folders; below `storage_urgent_gb` the email is sent as
+Below `storage_warn_gb` free on the main disk it emails you and shows a notification. The email
+lists selected folders largest first and asks you to look through the largest one; it asks
+you to empty the Trash only when the Trash holds 5 GB or more. Below `storage_urgent_gb` it is sent as
 urgent. It alerts once per level, again sooner only if things get worse, and repeats after
 `storage_realert_hours`. State lives in `~/Library/Logs/mac-maid-storage-state.json`.
 

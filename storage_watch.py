@@ -23,6 +23,7 @@ MAX_WARN_GB = 2000  # a hand-edited larger line would make every low-space run p
 LOW_SPACE_TRASH_DAYS = 2  # when space is under the warning line, Trash older than this goes
 TRASH_EMPTY_HOUR = 2  # the hour the nightly clean used to empty it
 DU_TIMEOUT_SECONDS = 120
+TRASH_WORTH_EMPTYING = 5 * GB  # below this the alert does not ask for the Trash to be emptied
 TMUTIL = "/usr/bin/tmutil"
 THIN_TIMEOUT_SECONDS = 120
 THIN_URGENCY = "4"  # tmutil's highest: it takes 1-4
@@ -31,7 +32,7 @@ PROTECTED_FOLDERS = {"Trash", "Mail", "iPhone backups"}
 SEVERITY = {"ok": 0, "warn": 1, "urgent": 2}
 
 HOME = Path.home()
-# A fixed shortlist, not the whole disk. Trash comes first: it holds files already deleted once.
+# A fixed shortlist, not the whole disk; the alert lists them largest first.
 SPACE_USERS = [
     ("Trash", HOME / ".Trash"),
     ("Downloads", HOME / "Downloads"),
@@ -41,6 +42,11 @@ SPACE_USERS = [
     ("Mail", HOME / "Library" / "Mail"),
     ("Desktop", HOME / "Desktop"),
     ("Documents", HOME / "Documents"),
+    ("Chrome (~/Library/Application Support/Google/Chrome)", HOME / "Library" / "Application Support" / "Google" / "Chrome"),
+    ("Claude Code sessions (~/.claude/projects)", HOME / ".claude" / "projects"),
+    ("Codex (~/.codex)", HOME / ".codex"),
+    ("uv cache (~/.cache/uv)", HOME / ".cache" / "uv"),
+    ("videoscribe (~/.local/state/videoscribe)", HOME / ".local" / "state" / "videoscribe"),
 ]
 
 
@@ -121,10 +127,7 @@ def _size_text(measure: Measure) -> str:
 
 def top_users() -> list[tuple[str, Measure]]:
     sized = [(name, _measure(path)) for name, path in SPACE_USERS if path.exists()]
-    trash = [u for u in sized if u[0] == "Trash"]
-    rest = sorted((u for u in sized if u[0] != "Trash"),
-                  key=lambda u: -1 if u[1].bytes is None else u[1].bytes, reverse=True)
-    return trash + rest
+    return sorted(sized, key=lambda u: -1 if u[1].bytes is None else u[1].bytes, reverse=True)
 
 
 def local_snapshots() -> int | None:
@@ -219,19 +222,44 @@ def _gb(n: float) -> str:
     return f"{n / GB:.1f} GB"
 
 
+def _todo(users: list[tuple[str, Measure]]) -> str:
+    """What the alert asks for: the largest folder measured, and the Trash only when it holds enough to matter."""
+    # A partial reading under 0.1 GB prints as "could not be measured", so it cannot be named.
+    measured = [(name, measure) for name, measure in users
+                if measure.bytes and (measure.complete or measure.bytes >= GB / 10)]
+    trash = next((measure for name, measure in measured if name == "Trash"), None)
+    largest = max((u for u in measured if u[0] != "Trash"), key=lambda u: u[1].bytes or 0, default=None)
+    trash_bytes = (trash.bytes or 0) if trash is not None else 0
+    steps = []
+    if trash is not None and trash_bytes >= TRASH_WORTH_EMPTYING:
+        steps.append(f"empty the Trash ({_size_text(trash)}) if nothing in it is still needed (MacMaid only empties "
+                     f"what has been there over {retention_days()} days)")
+    if largest:
+        if steps:
+            which = "the largest other folder measured"
+        elif trash_bytes > (largest[1].bytes or 0):
+            which = "the largest folder measured apart from the Trash"
+        else:
+            which = "the largest folder measured"
+        steps.append(f"look through {largest[0]} ({_size_text(largest[1])}), {which}")
+    if not steps:
+        return "Look for large files you no longer need: MacMaid could not measure any large folder this time"
+    text = ", then ".join(steps)
+    return text[0].upper() + text[1:]
+
+
 def _alert(current: str, free: int, cleaned: cleaner.CleanResult | None = None, thinned: bool = True) -> bool:
     to = cfg.get("email_report_to") or ""
     if not to:
         # A blank address means no email. The banner is then the whole alert.
         return notify("MacMaid — disk nearly full", f"{_gb(free)} free.")
     retention = retention_days()
-    todo = (f"Empty the Trash if nothing in it is still needed (MacMaid only empties what has been there "
-            f"over {retention} days), then look through the largest folder listed")
     notify("MacMaid — disk nearly full", f"{_gb(free)} free. Details are in your email.")
     users = top_users()
+    todo = _todo(users)
     subject = f"MacMaid: only {_gb(free)} free on the main disk"
     lines = [f"Free space on the main disk: {_gb(free)}.", "",
-             "Sizes of selected common folders (Trash first: it holds files you have already deleted once):"]
+             "Sizes of selected common folders, largest first:"]
     lines += [f"  {name}: {_size_text(measure)}" for name, measure in users]
     lines += ["", f"MacMaid empties anything binned more than {retention} days ago once a day; "
                   "newer items stay until you empty the Trash yourself."]
