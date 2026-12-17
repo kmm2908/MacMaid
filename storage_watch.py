@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import NamedTuple
@@ -26,7 +27,8 @@ DU_TIMEOUT_SECONDS = 120
 TRASH_WORTH_EMPTYING = 5 * GB  # below this the alert does not ask for the Trash to be emptied
 TMUTIL = "/usr/bin/tmutil"
 THIN_TIMEOUT_SECONDS = 120
-THIN_URGENCY = "4"  # tmutil's highest: it takes 1-4
+# tmutil takes 1-4. 4 can stop a backup in progress, so a warning asks gently.
+THIN_URGENCY = {"warn": "1", "urgent": "4"}
 # Folders macOS refuses outright without Full Disk Access
 PROTECTED_FOLDERS = {"Trash", "Mail", "iPhone backups"}
 SEVERITY = {"ok": 0, "warn": 1, "urgent": 2}
@@ -126,7 +128,10 @@ def _size_text(measure: Measure) -> str:
 
 
 def top_users() -> list[tuple[str, Measure]]:
-    sized = [(name, _measure(path)) for name, path in SPACE_USERS if path.exists()]
+    present = [(name, path) for name, path in SPACE_USERS if path.exists()]
+    # All at once: one after another, each slow folder would add its own timeout to the wait for the alert.
+    with ThreadPoolExecutor(max_workers=len(present) or 1) as pool:
+        sized = list(zip([name for name, _ in present], pool.map(_measure, [path for _, path in present])))
     return sorted(sized, key=lambda u: -1 if u[1].bytes is None else u[1].bytes, reverse=True)
 
 
@@ -336,14 +341,18 @@ def empty_old_trash(now: datetime) -> cleaner.CleanResult | None:
     return result
 
 
-def _thin_snapshots_for_space(warn_gb: float, free: int) -> bool:
+def _thin_snapshots_for_space(warn_gb: float) -> bool:
     """Ask macOS to delete local Time Machine snapshots, which hold the space of files already deleted.
 
     False if it was asked and did not do it cleanly. External backups are not touched.
     """
-    if not math.isfinite(warn_gb) or warn_gb > MAX_WARN_GB or free >= warn_gb * GB:
+    if not math.isfinite(warn_gb) or warn_gb > MAX_WARN_GB:
         return True
-    command = [TMUTIL, "thinlocalsnapshots", "/", str(math.ceil(warn_gb * GB - free)), THIN_URGENCY]
+    free = free_bytes()  # read now: snapshots cannot be brought back, so an older reading will not do
+    current = level(free, warn_gb, _setting("storage_urgent_gb"))
+    if free >= warn_gb * GB:  # not the level: an urgent line set above the warning line would ask for a negative amount
+        return True
+    command = [TMUTIL, "thinlocalsnapshots", "/", str(math.ceil(warn_gb * GB - free)), THIN_URGENCY[current]]
     try:
         done = subprocess.run(command, capture_output=True, text=True, errors="replace",
                               timeout=THIN_TIMEOUT_SECONDS, check=False)
@@ -394,7 +403,7 @@ def check(now: datetime | None = None) -> str:
     cleaned = None
     thinned = True
     if current != "ok":
-        thinned = _thin_snapshots_for_space(warn_gb, free)
+        thinned = _thin_snapshots_for_space(warn_gb)
         cleaned = _empty_trash_for_space(warn_gb)  # removes nothing if thinning was enough
         free = free_bytes()
         current = level(free, warn_gb, _setting("storage_urgent_gb"))

@@ -2,6 +2,7 @@ import json
 import os
 import shutil
 import subprocess
+import threading
 import time
 from datetime import datetime, timedelta
 from unittest.mock import patch
@@ -704,7 +705,7 @@ def test_low_space_thins_snapshots_before_emptying_trash(bins, tmp_path, tmutil)
 
     with patch.object(sw, "_empty_trash_for_space", empty):
         _low_space_check(bins, tmp_path, [20 * GB])
-    assert seen == [[f"thinlocalsnapshots / {5 * GB} 4"]]
+    assert seen == [[f"thinlocalsnapshots / {5 * GB} 1"]]
 
 
 def test_thinning_that_frees_enough_keeps_the_trash_and_sends_nothing(bins, tmp_path, tmutil):
@@ -728,7 +729,7 @@ def test_enough_space_never_thins_snapshots(bins, tmp_path, tmutil):
 
 @pytest.mark.parametrize("warn", [float("inf"), 1e9])
 def test_an_absurd_warning_line_never_thins_snapshots(tmutil, warn):
-    sw._thin_snapshots_for_space(warn, 20 * GB)
+    sw._thin_snapshots_for_space(warn)
     assert tmutil() == []
 
 
@@ -757,3 +758,44 @@ def test_alert_says_snapshots_are_thinned_before_the_trash_is_touched(tmp_path, 
     body = sent[0][0][1]
     assert "first asks macOS to thin local Time Machine snapshots, then empties Trash entries" in body
     assert "could not thin" not in body
+
+
+def test_space_freed_since_the_first_reading_never_thins_snapshots(tmutil):
+    with patch.object(sw, "free_bytes", return_value=30 * GB):
+        assert sw._thin_snapshots_for_space(25)
+    assert tmutil() == []
+
+
+def test_thinning_asks_only_for_what_is_short_at_the_time(tmutil):
+    with patch.object(sw, "free_bytes", return_value=23 * GB):
+        sw._thin_snapshots_for_space(25)
+    assert [call.split()[2] for call in tmutil()] == [str(2 * GB)]
+
+
+@pytest.mark.parametrize(("free", "urgency"), [(24 * GB, "1"), (10 * GB, "1"), (9 * GB, "4")])
+def test_only_urgent_space_thins_at_the_urgency_that_can_stop_a_backup(tmutil, free, urgency):
+    with patch.object(sw, "free_bytes", return_value=free):
+        sw._thin_snapshots_for_space(25)
+    assert [call.split()[3] for call in tmutil()] == [urgency]
+
+
+def test_folders_are_measured_at_the_same_time_so_timeouts_do_not_add_up(tmp_path):
+    together = threading.Barrier(len(sw.SPACE_USERS), timeout=5)
+
+    def du(command, **kwargs):
+        together.wait()
+        return subprocess.CompletedProcess(command, 0, stdout="4\tx\n", stderr="")
+
+    users_cfg = [(name, tmp_path) for name, _ in sw.SPACE_USERS]
+    with patch.object(sw, "SPACE_USERS", users_cfg), patch.object(sw.subprocess, "run", du):
+        users = sw.top_users()
+    assert [measure.bytes for _, measure in users] == [4096] * len(users_cfg)
+
+
+@pytest.mark.parametrize("free", [25 * GB, 27 * GB])
+def test_an_urgent_line_above_the_warning_line_never_thins_with_nothing_short(tmutil, free):
+    real = sw._setting
+    with patch.object(sw, "free_bytes", return_value=free), \
+            patch.object(sw, "_setting", side_effect=lambda k: 30 if k == "storage_urgent_gb" else real(k)):
+        assert sw._thin_snapshots_for_space(25)
+    assert tmutil() == []
