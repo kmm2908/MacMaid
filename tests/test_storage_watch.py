@@ -153,18 +153,30 @@ def test_a_trash_that_could_not_be_measured_is_not_recommended():
 
 def test_nothing_measured_names_no_folder():
     todo = _todo([("Codex", sw.Measure(None, complete=False, timed_out=True))])
-    assert "could not measure" in todo
+    assert "did not measure any" in todo
     assert "Codex" not in todo and "Trash" not in todo
 
 
 def test_a_partial_reading_too_small_to_state_is_not_called_the_largest():
     todo = _todo([("Codex", sw.Measure(GB // 20, complete=False, blocked=True))])
-    assert "Codex" not in todo and "could not measure any" in todo
+    assert "Codex" not in todo and "did not measure any" in todo
 
 
 def test_a_trash_bigger_than_the_named_folder_but_too_small_to_ask_about_is_allowed_for():
     todo = _todo([("Trash", sw.Measure(4 * GB)), ("Downloads", sw.Measure(GB))])
     assert todo == "Look through Downloads (1.0 GB), the largest folder measured apart from the Trash"
+
+
+def test_a_folder_under_1_gb_is_not_named_as_where_the_space_went():
+    todo = _todo([("Downloads", sw.Measure(40 * 1024 * 1024)), ("Desktop", sw.Measure(GB // 2))])
+    assert "Downloads" not in todo and "Desktop" not in todo and "did not measure any" in todo
+
+
+def test_an_app_data_folder_is_not_offered_for_deleting_files_by_hand():
+    todo = _todo([("Chrome (~/Library/Application Support/Google/Chrome)", sw.Measure(30 * GB)),
+                  ("Downloads", sw.Measure(2 * GB))])
+    assert "Look through" not in todo
+    assert "Chrome" in todo and "inside that app" in todo
 
 
 def test_a_partly_read_folder_is_named_as_a_minimum():
@@ -799,3 +811,11 @@ def test_an_urgent_line_above_the_warning_line_never_thins_with_nothing_short(tm
             patch.object(sw, "_setting", side_effect=lambda k: 30 if k == "storage_urgent_gb" else real(k)):
         assert sw._thin_snapshots_for_space(25)
     assert tmutil() == []
+
+
+def test_an_urgent_line_above_the_warning_line_thins_at_warning_urgency(tmutil):
+    real = sw._setting
+    with patch.object(sw, "free_bytes", return_value=24 * GB), \
+            patch.object(sw, "_setting", side_effect=lambda k: 30 if k == "storage_urgent_gb" else real(k)):
+        sw._thin_snapshots_for_space(25)
+    assert [call.split()[3] for call in tmutil()] == ["1"]

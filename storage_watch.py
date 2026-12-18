@@ -29,6 +29,12 @@ TMUTIL = "/usr/bin/tmutil"
 THIN_TIMEOUT_SECONDS = 120
 # tmutil takes 1-4. 4 can stop a backup in progress, so a warning asks gently.
 THIN_URGENCY = {"warn": "1", "urgent": "4"}
+# Below this a folder is not worth naming as where the space went.
+LOOK_THROUGH_MIN = GB
+# Folders that hold an app's own state: deleting files inside by hand can lose data.
+APP_STATE_FOLDERS = {"Chrome (~/Library/Application Support/Google/Chrome)",
+                     "Claude Code sessions (~/.claude/projects)", "Codex (~/.codex)",
+                     "videoscribe (~/.local/state/videoscribe)"}
 # Folders macOS refuses outright without Full Disk Access
 PROTECTED_FOLDERS = {"Trash", "Mail", "iPhone backups"}
 SEVERITY = {"ok": 0, "warn": 1, "urgent": 2}
@@ -233,7 +239,8 @@ def _todo(users: list[tuple[str, Measure]]) -> str:
     measured = [(name, measure) for name, measure in users
                 if measure.bytes and (measure.complete or measure.bytes >= GB / 10)]
     trash = next((measure for name, measure in measured if name == "Trash"), None)
-    largest = max((u for u in measured if u[0] != "Trash"), key=lambda u: u[1].bytes or 0, default=None)
+    largest = max((u for u in measured if u[0] != "Trash" and u[1].bytes >= LOOK_THROUGH_MIN),
+                  key=lambda u: u[1].bytes, default=None)
     trash_bytes = (trash.bytes or 0) if trash is not None else 0
     steps = []
     if trash is not None and trash_bytes >= TRASH_WORTH_EMPTYING:
@@ -246,9 +253,13 @@ def _todo(users: list[tuple[str, Measure]]) -> str:
             which = "the largest folder measured apart from the Trash"
         else:
             which = "the largest folder measured"
-        steps.append(f"look through {largest[0]} ({_size_text(largest[1])}), {which}")
+        if largest[0] in APP_STATE_FOLDERS:
+            steps.append(f"{largest[0]} ({_size_text(largest[1])}) is {which}; it holds an app's own data, so "
+                         "clear it from inside that app rather than deleting files by hand")
+        else:
+            steps.append(f"look through {largest[0]} ({_size_text(largest[1])}), {which}")
     if not steps:
-        return "Look for large files you no longer need: MacMaid could not measure any large folder this time"
+        return "Look for large files you no longer need: MacMaid did not measure any large folder this time"
     text = ", then ".join(steps)
     return text[0].upper() + text[1:]
 
@@ -352,7 +363,10 @@ def _thin_snapshots_for_space(warn_gb: float) -> bool:
     current = level(free, warn_gb, _setting("storage_urgent_gb"))
     if free >= warn_gb * GB:  # not the level: an urgent line set above the warning line would ask for a negative amount
         return True
-    command = [TMUTIL, "thinlocalsnapshots", "/", str(math.ceil(warn_gb * GB - free)), THIN_URGENCY[current]]
+    urgent_gb = _setting("storage_urgent_gb")
+    # An urgent line set above the warning line must not make a warning ask the way that can stop a backup.
+    urgency = THIN_URGENCY["urgent" if current == "urgent" and urgent_gb <= warn_gb else "warn"]
+    command = [TMUTIL, "thinlocalsnapshots", "/", str(math.ceil(warn_gb * GB - free)), urgency]
     try:
         done = subprocess.run(command, capture_output=True, text=True, errors="replace",
                               timeout=THIN_TIMEOUT_SECONDS, check=False)
