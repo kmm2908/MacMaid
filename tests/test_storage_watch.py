@@ -153,13 +153,13 @@ def test_a_trash_that_could_not_be_measured_is_not_recommended():
 
 def test_nothing_measured_names_no_folder():
     todo = _todo([("Codex", sw.Measure(None, complete=False, timed_out=True))])
-    assert "did not measure any" in todo
-    assert "Codex" not in todo and "Trash" not in todo
+    assert "no measured folder reached 1 GB" in todo
+    assert "Codex" not in todo
 
 
 def test_a_partial_reading_too_small_to_state_is_not_called_the_largest():
     todo = _todo([("Codex", sw.Measure(GB // 20, complete=False, blocked=True))])
-    assert "Codex" not in todo and "did not measure any" in todo
+    assert "Codex" not in todo and "no measured folder reached 1 GB" in todo
 
 
 def test_a_trash_bigger_than_the_named_folder_but_too_small_to_ask_about_is_allowed_for():
@@ -169,7 +169,7 @@ def test_a_trash_bigger_than_the_named_folder_but_too_small_to_ask_about_is_allo
 
 def test_a_folder_under_1_gb_is_not_named_as_where_the_space_went():
     todo = _todo([("Downloads", sw.Measure(40 * 1024 * 1024)), ("Desktop", sw.Measure(GB // 2))])
-    assert "Downloads" not in todo and "Desktop" not in todo and "did not measure any" in todo
+    assert "Downloads" not in todo and "Desktop" not in todo and "no measured folder reached 1 GB" in todo
 
 
 def test_an_app_data_folder_is_not_offered_for_deleting_files_by_hand():
@@ -177,6 +177,18 @@ def test_an_app_data_folder_is_not_offered_for_deleting_files_by_hand():
                   ("Downloads", sw.Measure(2 * GB))])
     assert "Look through" not in todo
     assert "Chrome" in todo and "inside that app" in todo
+
+
+@pytest.mark.parametrize("name", ["Mail", "iPhone backups", "Xcode & simulators"])
+def test_mail_backups_and_xcode_are_not_offered_for_deleting_files_by_hand(name):
+    todo = _todo([(name, sw.Measure(30 * GB))])
+    assert "Look through" not in todo
+    assert name in todo and "inside that app" in todo
+
+
+def test_a_lone_small_trash_does_not_claim_nothing_was_measured():
+    todo = _todo([("Trash", sw.Measure(4 * GB))])
+    assert "did not measure" not in todo and "apart from the Trash" in todo
 
 
 def test_a_partly_read_folder_is_named_as_a_minimum():

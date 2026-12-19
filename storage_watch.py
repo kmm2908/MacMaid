@@ -34,7 +34,8 @@ LOOK_THROUGH_MIN = GB
 # Folders that hold an app's own state: deleting files inside by hand can lose data.
 APP_STATE_FOLDERS = {"Chrome (~/Library/Application Support/Google/Chrome)",
                      "Claude Code sessions (~/.claude/projects)", "Codex (~/.codex)",
-                     "videoscribe (~/.local/state/videoscribe)"}
+                     "videoscribe (~/.local/state/videoscribe)",
+                     "Mail", "iPhone backups", "Xcode & simulators"}
 # Folders macOS refuses outright without Full Disk Access
 PROTECTED_FOLDERS = {"Trash", "Mail", "iPhone backups"}
 SEVERITY = {"ok": 0, "warn": 1, "urgent": 2}
@@ -259,9 +260,11 @@ def _todo(users: list[tuple[str, Measure]]) -> str:
         else:
             steps.append(f"look through {largest[0]} ({_size_text(largest[1])}), {which}")
     if not steps:
-        return "Look for large files you no longer need: MacMaid did not measure any large folder this time"
+        return ("Look for large files you no longer need: no measured folder reached "
+                "1 GB apart from the Trash, which is named only from 5 GB")
     text = ", then ".join(steps)
-    return text[0].upper() + text[1:]
+    # A folder name keeps its own spelling ("iPhone backups").
+    return text[0].upper() + text[1:] if text.startswith(("empty", "look")) else text
 
 
 def _alert(current: str, free: int, cleaned: cleaner.CleanResult | None = None, thinned: bool = True) -> bool:
