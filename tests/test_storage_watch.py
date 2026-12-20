@@ -153,13 +153,19 @@ def test_a_trash_that_could_not_be_measured_is_not_recommended():
 
 def test_nothing_measured_names_no_folder():
     todo = _todo([("Codex", sw.Measure(None, complete=False, timed_out=True))])
-    assert "no measured folder reached 1 GB" in todo
+    assert "could not measure any large folder" in todo
+    assert "no measured folder reached 1 GB" not in todo
     assert "Codex" not in todo
+
+
+def test_folders_read_in_full_and_empty_are_not_called_unmeasured():
+    todo = _todo([("Codex", sw.Measure(0)), ("Downloads", sw.Measure(0))])
+    assert "no measured folder reached 1 GB" in todo and "could not measure" not in todo
 
 
 def test_a_partial_reading_too_small_to_state_is_not_called_the_largest():
     todo = _todo([("Codex", sw.Measure(GB // 20, complete=False, blocked=True))])
-    assert "Codex" not in todo and "no measured folder reached 1 GB" in todo
+    assert "Codex" not in todo and "could not measure any large folder" in todo
 
 
 def test_a_trash_bigger_than_the_named_folder_but_too_small_to_ask_about_is_allowed_for():

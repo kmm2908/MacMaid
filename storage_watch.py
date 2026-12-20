@@ -261,6 +261,8 @@ def _todo(users: list[tuple[str, Measure]]) -> str:
                          "clear it from inside that app rather than deleting files by hand")
         else:
             steps.append(f"look through {largest[0]} ({_size_text(largest[1])}), {which}")
+    if not steps and not any(m.bytes is not None and (m.complete or m.bytes >= GB / 10) for _, m in users):
+        return "Look for large files you no longer need: MacMaid could not measure any large folder this time"
     if not steps:
         return ("Look for large files you no longer need: no measured folder reached "
                 "1 GB apart from the Trash, which is named only from 5 GB")
