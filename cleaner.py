@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from collections.abc import Callable
 from datetime import date
 from pathlib import Path
+from typing import NamedTuple
 from send2trash import send2trash
 
 from modules import dev_junk
@@ -87,15 +88,25 @@ def plan_items(items: list[dict]) -> tuple[list[dict], int]:
     return kept, dropped
 
 
-def _entry_size(name: str, dir_fd: int) -> int:
+def _file_bytes(info: os.stat_result, allocated: bool) -> int:
+    """st_size, or with `allocated` what is actually on disk: a sparse file frees far less than it claims.
+
+    APFS clones still count in full here; whether blocks are shared cannot be read from stat.
+    """
+    return min(info.st_size, info.st_blocks * 512) if allocated else info.st_size
+
+
+def _entry_size(name: str, dir_fd: int, allocated: bool = False, deadline: float | None = None) -> int:
     info = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
     if not stat.S_ISDIR(info.st_mode):
-        return info.st_size
+        return _file_bytes(info, allocated)
     total = 0
     for _, _, filenames, folder in os.fwalk(name, dir_fd=dir_fd):
+        if deadline is not None and time.monotonic() > deadline:
+            raise TimeoutError("sizing took too long")
         for f in filenames:
             try:
-                total += os.stat(f, dir_fd=folder, follow_symlinks=False).st_size
+                total += _file_bytes(os.stat(f, dir_fd=folder, follow_symlinks=False), allocated)
             except OSError:
                 pass
     return total
@@ -224,6 +235,64 @@ def empty_trash(trash_dir: str, older_than_days: int = DEFAULT_TRASH_RETENTION_D
     finally:
         os.close(handle)
     return (removed, freed, errors)
+
+
+class TrashEntry(NamedTuple):
+    name: str
+    size: int
+    binned_at: float | None  # None: there is no trustworthy record, so nothing removes it by age
+
+
+def _binned_at(name: str, dir_fd: int) -> float | None:
+    """The time `binned_before` measures an entry against: the latest of Date Added and any write inside."""
+    info = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+    is_folder = stat.S_ISDIR(info.st_mode)
+    if not is_folder and info.st_nlink > 1:
+        return None
+    added = added_time(name, dir_fd)
+    if added is None:
+        return None
+    latest = max(added, info.st_mtime)
+    return max(latest, newest_mtime(name, strict=True, dir_fd=dir_fd)) if is_folder else latest
+
+
+def trash_entries(trash_dir: str, min_bytes: int, failures: list | None = None,
+                  deadline: float | None = None) -> tuple[list[TrashEntry], bool]:
+    """Entries of a Trash folder holding at least `min_bytes` on disk, read through one handle, largest first.
+
+    Read-only. The flag is False when `deadline` (a time.monotonic() value) or an unreadable
+    folder stopped the listing before every entry was sized.
+    """
+    failures = [] if failures is None else failures
+    try:
+        handle = _open_trash(trash_dir)
+    except FileNotFoundError:
+        return [], True
+    except OSError as e:
+        failures.append((trash_dir, str(e)))
+        return [], False
+    found: list[TrashEntry] = []
+    complete = True
+    try:
+        try:
+            names = os.listdir(handle)
+        except OSError as e:
+            failures.append((trash_dir, str(e)))
+            return [], False
+        for name in names:
+            if deadline is not None and time.monotonic() > deadline:
+                complete = False
+                break
+            try:
+                size = _entry_size(name, handle, allocated=True, deadline=deadline)
+                if size >= min_bytes:
+                    found.append(TrashEntry(name, size, _binned_at(name, handle)))
+            except OSError as e:
+                complete = False
+                failures.append((os.path.join(trash_dir, name), str(e)))
+    finally:
+        os.close(handle)
+    return sorted(found, key=lambda e: -e.size), complete
 
 
 def _unchanged_since_scan(item: dict) -> bool:

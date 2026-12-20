@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -29,6 +30,8 @@ TMUTIL = "/usr/bin/tmutil"
 THIN_TIMEOUT_SECONDS = 120
 # tmutil takes 1-4. 4 can stop a backup in progress, so a warning asks gently.
 THIN_URGENCY = {"warn": "1", "urgent": "4"}
+TRASH_LIST_MIN = GB  # Trash entries smaller than this are not named in the email
+TRASH_LIST_SECONDS = 60  # sizing a huge Trash must not hold the alert back
 # Below this a folder is not worth naming as where the space went.
 LOOK_THROUGH_MIN = GB
 # Folders that hold an app's own state: deleting files inside by hand can lose data.
@@ -154,8 +157,7 @@ def local_snapshots() -> int | None:
     return sum(line.startswith("com.apple.TimeMachine.") for line in done.stdout.splitlines())
 
 
-def _snapshot_lines() -> list[str]:
-    count = local_snapshots()
+def _snapshot_lines(count: int | None) -> list[str]:
     if count is None:
         return ["", "Local Time Machine snapshots: could not be checked."]
     if not count:
@@ -267,7 +269,75 @@ def _todo(users: list[tuple[str, Measure]]) -> str:
     return text[0].upper() + text[1:] if text.startswith(("empty", "look")) else text
 
 
-def _alert(current: str, free: int, cleaned: cleaner.CleanResult | None = None, thinned: bool = True) -> bool:
+def _when(moment: datetime, now: datetime) -> str:
+    return moment.strftime("%H:%M") if moment.date() == now.date() else moment.strftime("%H:%M on %d %b")
+
+
+def _trash_lines(now: datetime, current: str, warn_gb: float, snapshots: int | None,
+                 cleaned: cleaner.CleanResult | None) -> tuple[list[str], bool]:
+    """What the main disk's Trash holds in big entries and when the low-space rule takes each.
+
+    The flag is True, for a warning only, when what goes within 24 hours brings free space (read
+    again now) back over the warning line with no local snapshot holding it back, nothing already
+    due is still there and the low-space cleanup had no failures, so the reader has nothing to do.
+    """
+    entries: list[cleaner.TrashEntry] = []
+    complete = True
+    failures: list = []
+    unlisted: list[str] = []
+    deadline = time.monotonic() + TRASH_LIST_SECONDS
+    try:
+        main_disk = os.stat(HOME).st_dev
+    except OSError:
+        return [], False
+    for trash_dir in trash_dirs(unlisted):
+        try:
+            if os.stat(trash_dir).st_dev != main_disk:
+                continue  # another volume's Trash frees nothing here
+        except FileNotFoundError:
+            continue
+        except OSError:
+            complete = False
+            continue
+        found, whole = cleaner.trash_entries(trash_dir, TRASH_LIST_MIN, failures, deadline)
+        entries += found
+        complete = complete and whole
+    if unlisted or failures:
+        complete = False
+    if not entries:
+        return [], False
+    rule = timedelta(days=LOW_SPACE_TRASH_DAYS)
+    lines = ["", f"Trash entries of {_gb(TRASH_LIST_MIN)} or more, and when the {LOW_SPACE_TRASH_DAYS}-day "
+                 "low-space rule takes each:"]
+    soon = 0
+    overdue = False
+    for entry in sorted(entries, key=lambda e: -e.size):
+        if entry.binned_at is None:
+            fate = "MacMaid cannot tell when it was binned, so it will not remove it"
+        else:
+            due = datetime.fromtimestamp(entry.binned_at) + rule
+            if due <= now:
+                fate = "old enough to go at the next check while space is low"
+                overdue = True
+            else:
+                fate = f"goes at {_when(due, now)}"
+                if due <= now + timedelta(hours=24):
+                    soon += entry.size
+        lines.append(f"  {entry.name}: {_gb(entry.size)}, {fate}")
+    if not complete:
+        lines.append("  (the list may be missing entries: some could not be read or sizing took too long)")
+    clean = complete and not overdue and snapshots == 0 and not (cleaned and cleaned.errors)
+    covered = current == "warn" and clean and soon > 0 and free_bytes() + soon >= warn_gb * GB
+    if covered:
+        lines.append(f"What goes within 24 hours ({_gb(soon)}) brings free space back over "
+                     f"{_gb(warn_gb * GB)}, so nothing needs doing.")
+    elif soon and snapshots:
+        lines.append("Space freed by removing these may not show up while the local snapshots below exist.")
+    return lines, covered
+
+
+def _alert(current: str, free: int, cleaned: cleaner.CleanResult | None = None, thinned: bool = True,
+           now: datetime | None = None) -> bool:
     to = cfg.get("email_report_to") or ""
     if not to:
         # A blank address means no email. The banner is then the whole alert.
@@ -276,10 +346,14 @@ def _alert(current: str, free: int, cleaned: cleaner.CleanResult | None = None, 
     notify("MacMaid — disk nearly full", f"{_gb(free)} free. Details are in your email.")
     users = top_users()
     todo = _todo(users)
+    snapshots = local_snapshots()
+    warn_gb = _setting("storage_warn_gb")
+    trash_lines, covered = _trash_lines(now or datetime.now(), current, warn_gb, snapshots, cleaned)
     subject = f"MacMaid: only {_gb(free)} free on the main disk"
     lines = [f"Free space on the main disk: {_gb(free)}.", "",
              "Sizes of selected common folders, largest first:"]
     lines += [f"  {name}: {_size_text(measure)}" for name, measure in users]
+    lines += trash_lines
     lines += ["", f"MacMaid empties anything binned more than {retention} days ago once a day; "
                   "newer items stay until you empty the Trash yourself."]
     lines += [f"Below {_gb(_setting('storage_warn_gb') * GB)} free it first asks macOS to thin local Time Machine "
@@ -289,9 +363,9 @@ def _alert(current: str, free: int, cleaned: cleaner.CleanResult | None = None, 
         lines += ["MacMaid could not thin the local Time Machine snapshots this time."]
     if any(name in PROTECTED_FOLDERS and measure.refused for name, measure in users):
         lines += ["", "macOS blocks this hourly check from some folders. You can leave it that way.", *_access_lines()]
-    lines += _snapshot_lines()
+    lines += _snapshot_lines(snapshots)
     lines += ["", "Below about 10 GB macOS starts force-quitting apps to reclaim space."]
-    kind = {"urgent": todo} if current == "urgent" else {"action": todo}
+    kind = {"urgent": todo} if current == "urgent" else {} if covered else {"action": todo}
     return emailer.send_report(subject, "\n".join(lines), to, **kind)
 
 
@@ -428,6 +502,6 @@ def check(now: datetime | None = None) -> str:
     if current == "ok":
         _save_state({"level": "ok"})
         return current
-    if should_alert(current, state, now, _setting("storage_realert_hours")) and _alert(current, free, cleaned, thinned):
+    if should_alert(current, state, now, _setting("storage_realert_hours")) and _alert(current, free, cleaned, thinned, now):
         _save_state({"level": current, "alerted_at": now.isoformat()})
     return current

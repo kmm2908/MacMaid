@@ -831,3 +831,138 @@ def test_an_urgent_line_above_the_warning_line_thins_at_warning_urgency(tmutil):
             patch.object(sw, "_setting", side_effect=lambda k: 30 if k == "storage_urgent_gb" else real(k)):
         sw._thin_snapshots_for_space(25)
     assert [call.split()[3] for call in tmutil()] == ["1"]
+
+
+@pytest.fixture
+def big_trash(tmp_path, monkeypatch):
+    """A Trash holding a 18 GB entry binned 1 day ago, a 2 GB one binned 1.5 days ago and a 1 KB one."""
+    trash = tmp_path / "trash"
+    trash.mkdir()
+    binned = {}
+    for name, size, days in (("side-copies", 18 * GB, 1), ("old-video", 2 * GB, 1.5), ("note", 1000, 1)):
+        path = trash / name
+        with open(path, "wb") as f:
+            f.truncate(size)
+        binned[name] = NOW.timestamp() - days * 86400
+        os.utime(path, (binned[name],) * 2)
+    monkeypatch.setattr(sw, "trash_dirs", lambda unlisted=None: [str(trash)])
+    monkeypatch.setattr(sw.cleaner, "added_time", lambda p, dir_fd=None: binned[p])
+    monkeypatch.setattr(sw, "HOME", tmp_path)
+    monkeypatch.setattr(sw.cleaner, "_file_bytes", lambda info, allocated: info.st_size)  # sparse files stand in for big ones
+    return trash
+
+
+def _trash_email(free, snapshots=0, level="warn", **extra):
+    sent = []
+    with patch.object(sw, "top_users", return_value=[]), \
+            patch.object(sw, "local_snapshots", return_value=snapshots), \
+            patch.object(sw, "free_bytes", return_value=free), \
+            patch.object(sw, "notify", return_value=True), \
+            patch.object(sw.emailer, "send_report", side_effect=lambda *a, **k: sent.append((a, k)) or True):
+        sw._alert(level, free, now=NOW, **extra)
+    (_, body, _), kwargs = sent[0]
+    return body, kwargs
+
+
+def test_alert_names_big_trash_entries_and_when_the_two_day_rule_takes_them(big_trash):
+    body, _ = _trash_email(10 * GB, snapshots=2)
+    assert "side-copies: 18.0 GB, goes at 12:00 on 06 Nov" in body
+    assert "old-video: 2.0 GB, goes at 00:00 on 06 Nov" in body
+    assert "note" not in body.split("Trash entries of")[1].split("MacMaid empties")[0]
+
+
+def test_alert_says_nothing_needs_doing_when_what_goes_within_a_day_lifts_free_space(big_trash):
+    body, kwargs = _trash_email(10 * GB)
+    assert "brings free space back over 25.0 GB, so nothing needs doing" in body
+    assert "action" not in kwargs and "urgent" not in kwargs
+
+
+def test_alert_still_asks_when_a_snapshot_may_hold_the_space(big_trash):
+    body, kwargs = _trash_email(10 * GB, snapshots=1)
+    assert "nothing needs doing" not in body
+    assert "may not show up while the local snapshots below exist" in body
+    assert kwargs.get("action")
+
+
+def test_alert_still_asks_when_the_entries_going_soon_are_too_small(big_trash):
+    body, kwargs = _trash_email(2 * GB)
+    assert "nothing needs doing" not in body and kwargs.get("action")
+
+
+def test_an_urgent_alert_always_asks_even_when_the_trash_will_cover_it(big_trash):
+    _, kwargs = _trash_email(4 * GB, level="urgent")
+    assert kwargs.get("urgent") and "action" not in kwargs
+
+
+def test_an_entry_with_no_binned_time_is_said_to_stay(big_trash, monkeypatch):
+    monkeypatch.setattr(sw.cleaner, "added_time", lambda p, dir_fd=None: None)
+    body, kwargs = _trash_email(10 * GB)
+    assert "side-copies: 18.0 GB, MacMaid cannot tell when it was binned, so it will not remove it" in body
+    assert "nothing needs doing" not in body and kwargs.get("action")
+
+
+def test_an_unreadable_trash_entry_is_said_to_be_missing_from_the_list(big_trash, monkeypatch):
+    real = sw.cleaner._entry_size
+
+    def size(name, fd, **kwargs):
+        if name == "old-video":
+            raise PermissionError("no")
+        return real(name, fd, **kwargs)
+
+    monkeypatch.setattr(sw.cleaner, "_entry_size", size)
+    body, kwargs = _trash_email(10 * GB)
+    assert "the list may be missing entries" in body
+    assert "nothing needs doing" not in body and kwargs.get("action")
+
+
+def test_trash_entries_lists_largest_first_with_the_time_binned(big_trash):
+    found, complete = sw.cleaner.trash_entries(str(big_trash), GB)
+    assert complete
+    assert [(e.name, e.size) for e in found] == [("side-copies", 18 * GB), ("old-video", 2 * GB)]
+    assert found[0].binned_at == pytest.approx(NOW.timestamp() - 86400)
+
+
+def test_trash_entries_stops_at_its_deadline_and_says_so(big_trash):
+    found, complete = sw.cleaner.trash_entries(str(big_trash), GB, deadline=time.monotonic() - 1)
+    assert found == [] and not complete
+
+
+def test_a_failed_cleanup_never_says_nothing_needs_doing(big_trash):
+    cleaned = sw.cleaner.CleanResult(errors=1)
+    body, kwargs = _trash_email(10 * GB, cleaned=cleaned)
+    assert "nothing needs doing" not in body and kwargs.get("action")
+
+
+def test_an_entry_already_due_but_still_there_blocks_the_all_clear(big_trash, monkeypatch):
+    old = NOW.timestamp() - 3 * 86400
+    monkeypatch.setattr(sw.cleaner, "added_time", lambda p, dir_fd=None: old if p == "old-video" else NOW.timestamp() - 86400)
+    os.utime(big_trash / "old-video", (old, old))
+    body, kwargs = _trash_email(10 * GB)
+    assert "old-video: 2.0 GB, old enough to go at the next check while space is low" in body
+    assert "nothing needs doing" not in body and kwargs.get("action")
+
+
+def test_free_space_read_again_after_the_scans_decides_the_all_clear(big_trash):
+    sent = []
+    with patch.object(sw, "top_users", return_value=[]), patch.object(sw, "local_snapshots", return_value=0), \
+            patch.object(sw, "free_bytes", return_value=1 * GB), patch.object(sw, "notify", return_value=True), \
+            patch.object(sw.emailer, "send_report", side_effect=lambda *a, **k: sent.append(k) or True):
+        sw._alert("warn", 10 * GB, now=NOW)
+    assert sent[0].get("action")
+
+
+def test_a_sparse_file_counts_for_what_it_occupies_not_what_it_claims(tmp_path):
+    trash = tmp_path / "t"
+    trash.mkdir()
+    with open(trash / "sparse", "wb") as f:
+        f.truncate(5 * GB)
+    found, complete = sw.cleaner.trash_entries(str(trash), GB)
+    assert found == [] and complete
+
+
+def test_one_slow_entry_cannot_outlast_the_deadline(tmp_path):
+    trash = tmp_path / "t"
+    (trash / "deep").mkdir(parents=True)
+    (trash / "deep" / "f").write_bytes(b"x")
+    found, complete = sw.cleaner.trash_entries(str(trash), 0, deadline=time.monotonic() - 1)
+    assert found == [] and not complete
