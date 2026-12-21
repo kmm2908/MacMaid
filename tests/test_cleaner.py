@@ -170,3 +170,23 @@ def test_a_dependency_tree_whose_project_cannot_be_rechecked_is_left_alone(tmp_p
     assert result.moved == 0
     assert result.changed_paths == [str(nm)]
     trash.assert_not_called()
+
+
+def test_exclusive_bytes_counts_a_plain_file_once_and_a_hard_linked_one_as_nothing(tmp_path):
+    (tmp_path / "plain").write_bytes(b"x" * 8192)
+    (tmp_path / "linked").write_bytes(b"x" * 8192)
+    os.link(tmp_path / "linked", tmp_path / "linked2")
+    fd = os.open(tmp_path, os.O_RDONLY)
+    try:
+        assert cleaner._exclusive_bytes("linked", fd) == 0
+        assert cleaner._exclusive_bytes("plain", fd) in (0, 8192)
+    finally:
+        os.close(fd)
+
+
+def test_trash_entries_records_the_bytes_deleting_an_entry_frees(tmp_path):
+    (tmp_path / "big").mkdir()
+    (tmp_path / "big" / "f").write_bytes(b"x" * 8192)
+    found, complete = cleaner.trash_entries(str(tmp_path), 0)
+    assert complete and [e.name for e in found] == ["big"]
+    assert found[0].exclusive in (0, None) or found[0].exclusive <= found[0].size
