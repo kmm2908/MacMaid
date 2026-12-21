@@ -855,6 +855,7 @@ def big_trash(tmp_path, monkeypatch):
     monkeypatch.setattr(sw.cleaner, "added_time", lambda p, dir_fd=None: binned[p])
     monkeypatch.setattr(sw, "HOME", tmp_path)
     monkeypatch.setattr(sw.cleaner, "_file_bytes", lambda info, allocated: info.st_size)  # sparse files stand in for big ones
+    monkeypatch.setattr(sw.cleaner, "private_size", lambda p, dir_fd=None: os.stat(p, dir_fd=dir_fd).st_size)  # no clones
     return trash
 
 
@@ -865,7 +866,7 @@ def _trash_email(free, snapshots=0, level="warn", **extra):
             patch.object(sw, "free_bytes", return_value=free), \
             patch.object(sw, "notify", return_value=True), \
             patch.object(sw.emailer, "send_report", side_effect=lambda *a, **k: sent.append((a, k)) or True):
-        sw._alert(level, free, now=NOW, **extra)
+        sw._alert(level, free, **{"now": NOW, **extra})
     (_, body, _), kwargs = sent[0]
     return body, kwargs
 
@@ -972,3 +973,95 @@ def test_one_slow_entry_cannot_outlast_the_deadline(tmp_path):
     (trash / "deep" / "f").write_bytes(b"x")
     found, complete = sw.cleaner.trash_entries(str(trash), 0, deadline=time.monotonic() - 1)
     assert found == [] and not complete
+
+
+def test_a_cloned_entry_does_not_count_towards_the_all_clear(big_trash, monkeypatch):
+    monkeypatch.setattr(sw.cleaner, "private_size", lambda p, dir_fd=None: 0 if p == "side-copies" else os.stat(p, dir_fd=dir_fd).st_size)
+    body, kwargs = _trash_email(10 * GB)
+    assert "side-copies: 18.0 GB, goes at" in body
+    assert "nothing needs doing" not in body and kwargs.get("action")
+
+
+def test_an_entry_whose_exclusive_size_cannot_be_read_does_not_count_towards_the_all_clear(big_trash, monkeypatch):
+    monkeypatch.setattr(sw.cleaner, "private_size", lambda p, dir_fd=None: None)
+    body, kwargs = _trash_email(10 * GB)
+    assert "nothing needs doing" not in body and kwargs.get("action")
+
+
+def test_private_size_reads_zero_for_an_apfs_clone(tmp_path):
+    a, b = tmp_path / "a", tmp_path / "b"
+    a.write_bytes(os.urandom(2_000_000))
+    if subprocess.run(["cp", "-c", str(a), str(b)], capture_output=True).returncode:
+        pytest.skip("not an APFS volume")
+    from modules.base import private_size
+    assert private_size(str(a)) == 0 == private_size(str(b))
+    c = tmp_path / "c"
+    c.write_bytes(os.urandom(2_000_000))
+    assert private_size(str(c)) >= 2_000_000
+
+
+def test_a_flat_folder_of_many_files_is_stopped_by_the_deadline(tmp_path, monkeypatch):
+    trash = tmp_path / "t"
+    (trash / "flat").mkdir(parents=True)
+    for i in range(50):
+        (trash / "flat" / f"f{i}").write_bytes(b"x")
+    clock = iter(range(1000))
+    monkeypatch.setattr(sw.cleaner.time, "monotonic", lambda: next(clock))
+    found, complete = sw.cleaner.trash_entries(str(trash), 0, deadline=5)
+    assert found == [] and not complete
+
+
+def test_the_age_walk_of_a_folder_is_stopped_by_the_deadline(tmp_path):
+    from modules.base import newest_mtime
+    (tmp_path / "d").mkdir()
+    (tmp_path / "d" / "f").write_bytes(b"x")
+    with pytest.raises(TimeoutError):
+        newest_mtime(str(tmp_path / "d"), strict=True, deadline=time.monotonic() - 1)
+
+
+def test_the_two_day_rule_is_counted_in_elapsed_seconds_across_a_clock_change(big_trash, monkeypatch):
+    os.environ["TZ"] = "Europe/London"
+    time.tzset()
+    try:
+        binned = datetime(2027, 3, 27, 12, 0).timestamp()  # Saturday noon, the day before spring DST
+        monkeypatch.setattr(sw.cleaner, "added_time", lambda p, dir_fd=None: binned)
+        for n in ("side-copies", "old-video"):
+            os.utime(big_trash / n, (binned, binned))
+        body, _ = _trash_email(10 * GB, now=datetime(2027, 3, 29, 12, 30))
+        assert "goes at 13:00" in body
+        body, _ = _trash_email(10 * GB, now=datetime(2027, 3, 29, 13, 30))
+        assert "old enough to go at the next check" in body
+    finally:
+        os.environ.pop("TZ", None)
+        time.tzset()
+
+
+def test_exclusive_bytes_sums_private_files_and_counts_hard_links_and_clones_as_nothing(tmp_path, monkeypatch):
+    folder = tmp_path / "e"
+    folder.mkdir()
+    (folder / "own").write_bytes(b"x" * 100)
+    (folder / "clone").write_bytes(b"x" * 100)
+    (folder / "linked").write_bytes(b"x" * 100)
+    os.link(folder / "linked", folder / "linked2")
+    monkeypatch.setattr(sw.cleaner, "private_size", lambda p, dir_fd=None: 0 if p == "clone" else 100)
+    fd = os.open(tmp_path, os.O_RDONLY)
+    try:
+        assert sw.cleaner._exclusive_bytes("e", fd) == 100
+        monkeypatch.setattr(sw.cleaner, "private_size", lambda p, dir_fd=None: None if p == "own" else 100)
+        assert sw.cleaner._exclusive_bytes("e", fd) is None
+        with pytest.raises(TimeoutError):
+            sw.cleaner._exclusive_bytes("e", fd, deadline=time.monotonic() - 1)
+    finally:
+        os.close(fd)
+
+
+def test_a_tree_of_empty_folders_is_stopped_by_the_deadline(tmp_path):
+    for i in range(5):
+        (tmp_path / "e" / f"d{i}").mkdir(parents=True)
+    fd = os.open(tmp_path, os.O_RDONLY)
+    try:
+        for fn in (sw.cleaner._entry_size, sw.cleaner._exclusive_bytes):
+            with pytest.raises(TimeoutError):
+                fn("e", fd, deadline=time.monotonic() - 1)
+    finally:
+        os.close(fd)

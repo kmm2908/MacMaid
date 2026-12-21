@@ -5,6 +5,7 @@ import os
 import stat
 import struct
 import subprocess
+import time
 from typing import Literal
 
 RiskLevel = Literal["safe", "review", "inform-only"]
@@ -39,6 +40,8 @@ _ATTR_BIT_MAP_COUNT = 5
 _ATTR_CMN_RETURNED_ATTRS = 0x80000000
 _ATTR_CMN_ADDEDTIME = 0x10000000
 _FSOPT_NOFOLLOW = 0x1
+_FSOPT_ATTR_CMN_EXTENDED = 0x20
+_ATTR_CMNEXT_PRIVATESIZE = 0x8
 _AT_FDCWD = -2  # From <fcntl.h>
 
 
@@ -63,6 +66,25 @@ def added_time(path: str, dir_fd: int | None = None) -> float | None:
         return None
     seconds, nanoseconds = struct.unpack_from("=qq", buf.raw, 24)
     return seconds + nanoseconds / 1e9 if seconds > 0 else None
+
+
+def private_size(path: str, dir_fd: int | None = None) -> int | None:
+    """Bytes only this file holds: what deleting it frees. APFS clones and shared blocks count 0.
+
+    None if the file system cannot say, so a caller must not assume anything is freed.
+    """
+    wanted = _AttrList(_ATTR_BIT_MAP_COUNT, 0, _ATTR_CMN_RETURNED_ATTRS, 0, 0, 0, _ATTR_CMNEXT_PRIVATESIZE)
+    buf = ctypes.create_string_buffer(40)
+    try:
+        failed = ctypes.CDLL(None).getattrlistat(
+            ctypes.c_int(_AT_FDCWD if dir_fd is None else dir_fd),
+            os.fsencode(path), ctypes.byref(wanted), buf,
+            ctypes.c_size_t(len(buf)), ctypes.c_ulong(_FSOPT_NOFOLLOW | _FSOPT_ATTR_CMN_EXTENDED))
+    except (OSError, AttributeError):
+        return None
+    if failed or not struct.unpack_from("=5I", buf.raw, 4)[4] & _ATTR_CMNEXT_PRIVATESIZE:
+        return None
+    return struct.unpack_from("=q", buf.raw, 24)[0]
 
 
 def binned_before(path: str, cutoff: float, dir_fd: int | None = None) -> bool:
@@ -116,15 +138,19 @@ def _raise(error: OSError) -> None:
     raise error
 
 
-def newest_mtime(path: str, strict: bool = False, dir_fd: int | None = None) -> float:
+def newest_mtime(path: str, strict: bool = False, dir_fd: int | None = None,
+                 deadline: float | None = None) -> float:
     """Latest modification time of a folder or anything inside it.
 
-    `strict` raises OSError rather than skip anything that cannot be read.
+    `strict` raises OSError rather than skip anything that cannot be read. Past `deadline`
+    (a time.monotonic() value) it raises TimeoutError.
     """
     newest = os.stat(path, dir_fd=dir_fd, follow_symlinks=False).st_mtime
     walk = os.fwalk(path, onerror=_raise if strict else None, dir_fd=dir_fd)
     for _, dirnames, filenames, folder in walk:
         for name in dirnames + filenames:
+            if deadline is not None and time.monotonic() > deadline:
+                raise TimeoutError("reading times took too long")
             try:
                 newest = max(newest, os.stat(name, dir_fd=folder, follow_symlinks=False).st_mtime)
             except OSError:

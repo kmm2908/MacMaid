@@ -308,7 +308,7 @@ def _trash_lines(now: datetime, current: str, warn_gb: float, snapshots: int | N
         complete = False
     if not entries:
         return [], False
-    rule = timedelta(days=LOW_SPACE_TRASH_DAYS)
+    now_at = now.timestamp()
     lines = ["", f"Trash entries of {_gb(TRASH_LIST_MIN)} or more, and when the {LOW_SPACE_TRASH_DAYS}-day "
                  "low-space rule takes each:"]
     soon = 0
@@ -317,14 +317,15 @@ def _trash_lines(now: datetime, current: str, warn_gb: float, snapshots: int | N
         if entry.binned_at is None:
             fate = "MacMaid cannot tell when it was binned, so it will not remove it"
         else:
-            due = datetime.fromtimestamp(entry.binned_at) + rule
-            if due <= now:
+            due_at = entry.binned_at + LOW_SPACE_TRASH_DAYS * 86400  # epoch seconds, as the cleaner counts: no DST drift
+            due = datetime.fromtimestamp(due_at)
+            if due_at <= now_at:
                 fate = "old enough to go at the next check while space is low"
                 overdue = True
             else:
                 fate = f"goes at {_when(due, now)}"
-                if due <= now + timedelta(hours=24):
-                    soon += entry.size
+                if due_at <= now_at + 86400:
+                    soon += entry.exclusive or 0
         lines.append(f"  {entry.name}: {_gb(entry.size)}, {fate}")
     if not complete:
         lines.append("  (the list may be missing entries: some could not be read or sizing took too long)")

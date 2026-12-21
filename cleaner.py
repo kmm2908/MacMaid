@@ -14,7 +14,7 @@ from typing import NamedTuple
 from send2trash import send2trash
 
 from modules import dev_junk
-from modules.base import added_time, binned_before, is_in_use, newest_mtime, open_file_names, tree_state
+from modules.base import added_time, binned_before, is_in_use, newest_mtime, open_file_names, private_size, tree_state
 from modules.downloads import is_protected
 
 DEFAULT_TRASH_RETENTION_DAYS = 7
@@ -105,10 +105,38 @@ def _entry_size(name: str, dir_fd: int, allocated: bool = False, deadline: float
         if deadline is not None and time.monotonic() > deadline:
             raise TimeoutError("sizing took too long")
         for f in filenames:
+            if deadline is not None and time.monotonic() > deadline:
+                raise TimeoutError("sizing took too long")
             try:
                 total += _file_bytes(os.stat(f, dir_fd=folder, follow_symlinks=False), allocated)
             except OSError:
                 pass
+    return total
+
+
+def _exclusive_bytes(name: str, dir_fd: int, deadline: float | None = None) -> int | None:
+    """What deleting an entry frees: bytes no other file shares. None if any file cannot be read for it.
+
+    A hard-linked file frees nothing until its last name goes, so it counts 0.
+    """
+    def own(f: str, folder: int) -> int | None:
+        if os.stat(f, dir_fd=folder, follow_symlinks=False).st_nlink > 1:
+            return 0
+        return private_size(f, folder)
+
+    if not stat.S_ISDIR(os.stat(name, dir_fd=dir_fd, follow_symlinks=False).st_mode):
+        return own(name, dir_fd)
+    total = 0
+    for _, _, filenames, folder in os.fwalk(name, dir_fd=dir_fd):
+        if deadline is not None and time.monotonic() > deadline:
+            raise TimeoutError("sizing took too long")
+        for f in filenames:
+            if deadline is not None and time.monotonic() > deadline:
+                raise TimeoutError("sizing took too long")
+            size = own(f, folder)
+            if size is None:
+                return None
+            total += size
     return total
 
 
@@ -241,9 +269,10 @@ class TrashEntry(NamedTuple):
     name: str
     size: int
     binned_at: float | None  # None: there is no trustworthy record, so nothing removes it by age
+    exclusive: int | None = None  # bytes deleting it frees; None: not provable (clones share blocks)
 
 
-def _binned_at(name: str, dir_fd: int) -> float | None:
+def _binned_at(name: str, dir_fd: int, deadline: float | None = None) -> float | None:
     """The time `binned_before` measures an entry against: the latest of Date Added and any write inside."""
     info = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
     is_folder = stat.S_ISDIR(info.st_mode)
@@ -253,7 +282,7 @@ def _binned_at(name: str, dir_fd: int) -> float | None:
     if added is None:
         return None
     latest = max(added, info.st_mtime)
-    return max(latest, newest_mtime(name, strict=True, dir_fd=dir_fd)) if is_folder else latest
+    return max(latest, newest_mtime(name, strict=True, dir_fd=dir_fd, deadline=deadline)) if is_folder else latest
 
 
 def trash_entries(trash_dir: str, min_bytes: int, failures: list | None = None,
@@ -286,7 +315,8 @@ def trash_entries(trash_dir: str, min_bytes: int, failures: list | None = None,
             try:
                 size = _entry_size(name, handle, allocated=True, deadline=deadline)
                 if size >= min_bytes:
-                    found.append(TrashEntry(name, size, _binned_at(name, handle)))
+                    found.append(TrashEntry(name, size, _binned_at(name, handle, deadline),
+                                            _exclusive_bytes(name, handle, deadline)))
             except OSError as e:
                 complete = False
                 failures.append((os.path.join(trash_dir, name), str(e)))
