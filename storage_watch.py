@@ -328,7 +328,8 @@ def _trash_lines(now: datetime, current: str, warn_gb: float, snapshots: int | N
                     soon += entry.exclusive or 0
         lines.append(f"  {entry.name}: {_gb(entry.size)}, {fate}")
     if not complete:
-        lines.append("  (the list may be missing entries: some could not be read or sizing took too long)")
+        lines.append("  (the list may be missing entries or be out of date: some could not be read, "
+                     "changed while being measured, or sizing took too long)")
     clean = complete and not overdue and snapshots == 0 and not (cleaned and cleaned.errors)
     covered = current == "warn" and clean and soon > 0 and free_bytes() + soon >= warn_gb * GB
     if covered:

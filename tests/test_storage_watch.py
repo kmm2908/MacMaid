@@ -1036,6 +1036,38 @@ def test_the_two_day_rule_is_counted_in_elapsed_seconds_across_a_clock_change(bi
         time.tzset()
 
 
+def test_data_written_while_an_entry_is_sized_is_seen_by_its_age(big_trash, monkeypatch):
+    real = sw.cleaner._exclusive_bytes
+
+    def measured_then_written(name, fd, deadline=None):
+        size = real(name, fd, deadline)
+        if name == "side-copies":
+            os.utime(big_trash / name, (NOW.timestamp(), NOW.timestamp()))
+        return size
+
+    monkeypatch.setattr(sw.cleaner, "_exclusive_bytes", measured_then_written)
+    body, kwargs = _trash_email(10 * GB)
+    assert "nothing needs doing" not in body and kwargs.get("action")
+
+
+def test_a_nested_rewrite_behind_the_age_walk_marks_the_list_incomplete(tmp_path, monkeypatch):
+    trash = tmp_path / "t"
+    (trash / "e" / "sub").mkdir(parents=True)
+    (trash / "e" / "sub" / "f").write_bytes(b"x")
+    real = sw.cleaner.newest_mtime
+    later = time.time() + 3600
+
+    def walked_then_rewritten(*args, **kwargs):
+        newest = real(*args, **kwargs)
+        os.utime(trash / "e" / "sub" / "f", (later, later))
+        return newest
+
+    monkeypatch.setattr(sw.cleaner, "newest_mtime", walked_then_rewritten)
+    found, complete = sw.cleaner.trash_entries(str(trash), 0)
+    assert not complete
+    assert found[0].binned_at == pytest.approx(later)
+
+
 def test_exclusive_bytes_sums_private_files_and_counts_hard_links_and_clones_as_nothing(tmp_path, monkeypatch):
     folder = tmp_path / "e"
     folder.mkdir()

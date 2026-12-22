@@ -290,7 +290,7 @@ def trash_entries(trash_dir: str, min_bytes: int, failures: list | None = None,
     """Entries of a Trash folder holding at least `min_bytes` on disk, read through one handle, largest first.
 
     Read-only. The flag is False when `deadline` (a time.monotonic() value) or an unreadable
-    folder stopped the listing before every entry was sized.
+    folder stopped the listing before every entry was sized, or an entry changed while measured.
     """
     failures = [] if failures is None else failures
     try:
@@ -315,8 +315,12 @@ def trash_entries(trash_dir: str, min_bytes: int, failures: list | None = None,
             try:
                 size = _entry_size(name, handle, allocated=True, deadline=deadline)
                 if size >= min_bytes:
-                    found.append(TrashEntry(name, size, _binned_at(name, handle, deadline),
-                                            _exclusive_bytes(name, handle, deadline)))
+                    # Age is read either side: a write during or after the measure shows in the second
+                    first = _binned_at(name, handle, deadline)
+                    exclusive = _exclusive_bytes(name, handle, deadline)
+                    binned_at = _binned_at(name, handle, deadline)
+                    complete = complete and binned_at == first
+                    found.append(TrashEntry(name, size, binned_at, exclusive))
             except OSError as e:
                 complete = False
                 failures.append((os.path.join(trash_dir, name), str(e)))
