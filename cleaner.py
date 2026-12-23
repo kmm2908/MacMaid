@@ -318,6 +318,9 @@ def trash_entries(trash_dir: str, min_bytes: int, failures: list | None = None,
                     # Age is read either side: a write during or after the measure shows in the second
                     first = _binned_at(name, handle, deadline)
                     exclusive = _exclusive_bytes(name, handle, deadline)
+                    # A new hard link or clone moves no mtime, so what it frees is measured again
+                    if _exclusive_bytes(name, handle, deadline) != exclusive:
+                        exclusive, complete = None, False
                     binned_at = _binned_at(name, handle, deadline)
                     complete = complete and binned_at == first
                     found.append(TrashEntry(name, size, binned_at, exclusive))

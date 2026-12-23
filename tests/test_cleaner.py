@@ -190,3 +190,34 @@ def test_trash_entries_records_the_bytes_deleting_an_entry_frees(tmp_path):
     found, complete = cleaner.trash_entries(str(tmp_path), 0)
     assert complete and [e.name for e in found] == ["big"]
     assert found[0].exclusive in (0, None) or found[0].exclusive <= found[0].size
+
+
+@pytest.mark.parametrize("target", ["plain", "folder/nested"])
+def test_a_hard_link_made_after_the_exclusive_measure_marks_the_entry_incomplete(tmp_path, monkeypatch, target):
+    """A new link moves no mtime, yet deleting the entry then frees nothing."""
+    trash = tmp_path / "trash"
+    (trash / "folder").mkdir(parents=True)
+    (trash / target).write_bytes(b"x" * 8192)
+    real = cleaner._exclusive_bytes
+
+    def measured_then_linked(name, fd, deadline=None):
+        size = real(name, fd, deadline)
+        if name == target.split("/")[0] and not (tmp_path / "other-name").exists():
+            os.link(trash / target, tmp_path / "other-name")
+        return size
+
+    monkeypatch.setattr(cleaner, "private_size", lambda path, dir_fd=None: 8192)
+    monkeypatch.setattr(cleaner, "_exclusive_bytes", measured_then_linked)
+    found, complete = cleaner.trash_entries(str(trash), 0)
+    assert not complete
+    assert {e.name: e.exclusive for e in found}[target.split("/")[0]] is None
+
+
+def test_a_clone_made_between_the_exclusive_measures_marks_the_entry_incomplete(tmp_path, monkeypatch):
+    """A clone leaves the link count at one; only the private size drops."""
+    (tmp_path / "plain").write_bytes(b"x" * 8192)
+    sizes = iter([8192, 0])
+    monkeypatch.setattr(cleaner, "private_size", lambda path, dir_fd=None: next(sizes))
+    found, complete = cleaner.trash_entries(str(tmp_path), 0)
+    assert not complete
+    assert found[0].exclusive is None
