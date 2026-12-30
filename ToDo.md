@@ -1,5 +1,5 @@
-<!-- GENERATED FROM TRELLO — do not edit. Board 6a8724fa3e644cd94e6f0a61 · fetched 2026-12-27T20:03Z
-     Cards: 73 · renderer v1 · Regenerate: trello sync MacMaid -->
+<!-- GENERATED FROM TRELLO — do not edit. Board 6a8724fa3e644cd94e6f0a61 · fetched 2026-12-30T20:11Z
+     Cards: 78 · renderer v1 · Regenerate: trello sync MacMaid -->
 
 # MacMaid — backlog
 
@@ -13,8 +13,31 @@ the ref is the code after `card:` at the end of its line.
 
 - [ ] Watch system log for apps force-quit to free disk space `⏸ ON HOLD` <!-- card:svHiPtA7 -->
       Deliberately not built with XdqURsS7 (2026-11-05). Build only if an app is force-quit while ~/Library/Logs/mac-maid-storage-state.json says ok. Measured: 39 CacheDeleteAppContainerCaches events in the last 2 days, RoboForm the main victim, the latest at 18:19 on 2026-11-05 alongside an urgency-3 purge on /System/Volumes/Data, i.e. the disk was genuinely low then, which the hourly free-space check now catches. Cost: a 1-hour 'log show' query takes ~21s CPU, so running it hourly is not free. Gotcha: in zsh call /usr/bin/log, the bare 'log' is a shell builtin.
+## Next
+
+- [ ] Stop the nightly cleanup deleting backup job logs <!-- card:rQtLSNAm -->
+      Seen 30 Dec from General (card ef0irKmX): the nightly 'Remove log files older than 7 days' removed ~/Library/Logs/storage-drive-copy.log (19 MB) and emptied ~/Library/Logs/photos-archive/. Weekly jobs lose their history, so nobody can tell whether they ran. Fix: keep logs of com.fred backup jobs, or a longer age for them (modules/logs.py).
 ## Done
 
+- [x] Open the MacMaid project tab and type "find what is using up the main disk right <!-- card:C4Ff2xHL -->
+      - Next: Open the MacMaid project tab and type "find what is using up the main disk right now, without deleting anything" (I recommend this over another restart or deleting files, because the space has been swinging widely since today's restart and the cause is not known).
+      - Why: The main disk is low again: it showed about 25 GB free at the start of this check and about 15 GB a few minutes later, against a 25 GB warning line; I could only look, so I changed nothing and did not find what is using the space.
+      - From ticket /t b776; its email is in the inbox under * NEEDS YOU
+- [x] When your running Claude tabs have finished their work, click the Apple menu at <!-- card:gXC8MPwU -->
+      - Next: When your running Claude tabs have finished their work, click the Apple menu at the top left of the screen and click Restart; I recommend this because it should free roughly 8 GB of temporary memory files without deleting any of your files.
+      - Why: The main disk is still tight, moving between about 23.6 and 25 GB free around the 25 GB warning line, mostly because temporary memory files have grown to about 9 GB and a restart should clear them; I changed and deleted nothing.
+      - From ticket /t b776; its email is in the inbox under * NEEDS YOU
+- [x] Restart the Mac when convenient (save your work, click the Apple menu at the top <!-- card:IbxvFSTT -->
+      - Next: Restart the Mac when convenient (save your work, click the Apple menu at the top left, then Restart); I recommend this over deleting anything, because it should free about 10 GB and removes none of your files.
+      - Why: The main disk is still slightly under MacMaid's 25 GB warning line (about 24.7 GB free, well clear of the 10 GB danger point), and about 10 GB is being used as overflow memory that a restart should give back; I deleted and changed nothing.
+      - From ticket /t 2e0a; its email is in the inbox under * NEEDS YOU
+- [x] STATUS.md contradicts the repo after today's commits <!-- card:DrfvGVlh -->
+      `*****************************`
+      \## Critical
+      None.
+      \## Should-fix
+      - “_Last updated: 2026-12-23_” — [STATUS.md itself](/Volumes/Ext%20Data/VSC%20Projects/CC%20Dev/MacMaid/STATUS.md:2) records an accepted residual dated 2026-12-25 later in the file.
+      - Next: close this tab — everything here is finished.
 - [x] Codex review of today's commits — findings <!-- card:rDGKwWNm -->
       Codex adversarial review of everything committed to MacMaid on 2026-12-24.
       Read-only review: Codex proposed nothing and changed nothing.
