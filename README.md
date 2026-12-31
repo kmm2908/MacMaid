@@ -164,6 +164,10 @@ Copy or create `config.json` in the project root. All keys are optional — defa
 
 Set any module to `false` to skip it.
 
+Logs written by the backup jobs (`storage-backup-*`, `storage-drive-copy*`, `storage-mount-share*`,
+`extdata-drive-backup*`, `extdata-nightly-mover*` and `photos-archive`, in `~/Library/Logs`) are kept
+for 90 days, or `log_retention_days` if that is longer.
+
 Settings can also be viewed and changed without editing the file:
 
 ```bash

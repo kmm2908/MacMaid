@@ -1,5 +1,5 @@
 # MacMaid — Project Status
-_Last updated: 2026-12-28_
+_Last updated: 2026-12-31_
 
 ---
 
@@ -18,6 +18,7 @@ A macOS maintenance tool: scans for junk across 15 categories, reports and clean
 ## What's Built and Working
 
 - **15 scan modules** (`downloads` switched on 2026-11-27, card 3yHbtDtc — it replaces the CleanUp project's 06:00 cron job, which is removed): `caches`, `logs`, `trash`, `downloads`, `large_files`, `duplicates`, `dev_junk`, `browsers`, `mail`, `login_items`, `disk_health`, `memory`, `thermal`, `ios_backups`, `xcode_sims` (each exposes `scan() -> dict` via `modules/base.py` helpers)
+- **Backup job logs are kept** (2026-12-31, card rQtLSNAm): the nightly log cleanup leaves the backup jobs' logs for 90 days (or `log_retention_days` if longer) instead of 7
 - **Cleaner**: send2trash (default) + permanent delete mode (Mail Store and iPhone backups are instead moved with a direct Cocoa call, which reports where they landed); `CleanResult` includes `moved_paths` for accurate UI state
 - **Trash retention counts from binned time** (2026-11-27, card guPNotLn): entries are emptied 7 days after they reached the Trash (Date Added), not after their last edit; a later write inside restarts the count; hard links and unknown dates are kept. Emptying refuses a Trash folder that is a link, or sits in a linked `.Trashes`, and reports it as an error (2026-12-10, cards HWpB2Llr, yb8W6O4V)
 - **Trash scan says what it could not check** (2026-11-27, card WNAOOKwI): an unopenable Trash folder, or items with no reliable binned date or not fully readable, are named in the report instead of "nothing has been in the Trash longer than 7 days"
@@ -46,7 +47,7 @@ A macOS maintenance tool: scans for junk across 15 categories, reports and clean
 - **Duplicates tab tested end-to-end** (2026-11-27, card js35p4gA): one-off run with a real scan, real Chrome and real Trash on throwaway files (the committed tests mock the cleaner). Fixed: a symlink, hard link or overlapping scan path could offer a file's only copy as its duplicate; a file listed in both tabs stayed in one after trashing; the confirm box now counts selected files hidden by the filter; an empty filter reads `0 of 0`; a duplicate is refused if the copy it duplicates is gone or changed by the time you click
 - **Safer Enter key** (2026-11-27, card RHA8A2iF): in interactive mode a bare Enter now answers No for emptying the Trash, for each reviewed file and for every deletion under `--permanent`; cleaning a whole safe category into the Trash, and opening a review, still default to Yes. `dev_junk` now reads `dev_scan_paths` when it scans, not at import
 - **Codex review fixes** (2026-11-27, card 8YIyT25R): a red tag on the Downloads folder itself now protects everything in it; moving the Mail Store needs its own whole-folder confirmation in the browser, the terminal and the server (`confirm_whole_mail`); the cleaner re-asks the dev_junk dormancy question just before deleting a `node_modules`, and the untracked-file walk has a time budget. Three findings were stale (Trash age already uses Date Added, verified by a probe on both volumes; review moves already carried forward; the config pair check already ran on every write) and are now pinned by tests. redproof: 26 mutants, all caught
-- **Test suite**: 708 tests, all passing, 0 skipped (full run 2026-12-23, card Cmacypqj)
+- **Test suite**: 712 tests, all passing, 0 skipped (full run 2026-12-31, card rQtLSNAm)
 - **Project hygiene** (2026-07-09): `CLAUDE.md`, `.claude/settings.json`, and superpowers design docs added; `.playwright-mcp` scratch + `settings.local.json` gitignored
 - **Module-authoring skill** (2026-12-08, card MIejKKak): `.claude/skills/macmaid-module/SKILL.md` is the project's own guide to adding a scan module
 - **GitHub**: https://github.com/kmm2908/MacMaid

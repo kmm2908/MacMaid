@@ -56,3 +56,55 @@ def test_scan_respects_config_retention_days(tmp_path):
 
     assert any("old.log" in i["label"] for i in result["items"])
     assert "3 days" in result["suggestion"]
+
+BACKUP_LOGS = [
+    "storage-backup-extdata.log", "storage-backup-mediassd.out", "storage-drive-copy.log",
+    "storage-mount-share.log", "extdata-drive-backup.log", "extdata-nightly-mover.log",
+    "photos-archive/weekly.log",
+]
+
+
+def _scan_aged(tmp_path, names, age_days, retention=7):
+    log_dir = tmp_path / "Logs"
+    for name in names:
+        log = log_dir / name
+        log.parent.mkdir(parents=True, exist_ok=True)
+        log.write_text("x")
+        then = time.time() - age_days * 86400
+        os.utime(log, (then, then))
+
+    with patch("modules.logs.USER_LOG_DIR", str(log_dir)), \
+         patch("modules.logs.SYS_LOG_DIR", str(tmp_path / "syslog")), \
+         patch("modules.logs.cfg.get", return_value=retention):
+        result = scan()
+
+    return {os.path.relpath(i["path"], log_dir) for i in result["items"]}
+
+
+def test_scan_keeps_backup_job_logs_past_the_normal_retention(tmp_path):
+    offered = _scan_aged(tmp_path, BACKUP_LOGS + ["other.log", "mac-maid-storage.log"], age_days=30)
+    assert offered == {"other.log", "mac-maid-storage.log"}
+
+
+def test_scan_offers_backup_job_logs_after_90_days(tmp_path):
+    assert _scan_aged(tmp_path, BACKUP_LOGS, age_days=91) == set(BACKUP_LOGS)
+
+
+def test_scan_never_shortens_a_longer_configured_retention_for_backup_logs(tmp_path):
+    assert _scan_aged(tmp_path, BACKUP_LOGS, age_days=100, retention=120) == set()
+
+
+def test_scan_gives_system_logs_no_backup_exception(tmp_path):
+    system = tmp_path / "syslog"
+    system.mkdir()
+    log = system / "storage-drive-copy.log"
+    log.write_text("x")
+    then = time.time() - 30 * 86400
+    os.utime(log, (then, then))
+
+    with patch("modules.logs.USER_LOG_DIR", str(tmp_path / "nope")), \
+         patch("modules.logs.SYS_LOG_DIR", str(system)), \
+         patch("modules.logs.cfg.get", return_value=7):
+        result = scan()
+
+    assert [i["path"] for i in result["items"]] == [str(log)]
