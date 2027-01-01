@@ -1,4 +1,4 @@
-<!-- GENERATED FROM TRELLO — do not edit. Board 6a8724fa3e644cd94e6f0a61 · fetched 2026-12-30T20:11Z
+<!-- GENERATED FROM TRELLO — do not edit. Board 6a8724fa3e644cd94e6f0a61 · fetched 2027-01-01T20:20Z
      Cards: 78 · renderer v1 · Regenerate: trello sync MacMaid -->
 
 # MacMaid — backlog
@@ -13,12 +13,10 @@ the ref is the code after `card:` at the end of its line.
 
 - [ ] Watch system log for apps force-quit to free disk space `⏸ ON HOLD` <!-- card:svHiPtA7 -->
       Deliberately not built with XdqURsS7 (2026-11-05). Build only if an app is force-quit while ~/Library/Logs/mac-maid-storage-state.json says ok. Measured: 39 CacheDeleteAppContainerCaches events in the last 2 days, RoboForm the main victim, the latest at 18:19 on 2026-11-05 alongside an urgency-3 purge on /System/Volumes/Data, i.e. the disk was genuinely low then, which the hourly free-space check now catches. Cost: a 1-hour 'log show' query takes ~21s CPU, so running it hourly is not free. Gotcha: in zsh call /usr/bin/log, the bare 'log' is a shell builtin.
-## Next
-
-- [ ] Stop the nightly cleanup deleting backup job logs <!-- card:rQtLSNAm -->
-      Seen 30 Dec from General (card ef0irKmX): the nightly 'Remove log files older than 7 days' removed ~/Library/Logs/storage-drive-copy.log (19 MB) and emptied ~/Library/Logs/photos-archive/. Weekly jobs lose their history, so nobody can tell whether they ran. Fix: keep logs of com.fred backup jobs, or a longer age for them (modules/logs.py).
 ## Done
 
+- [x] Stop the nightly cleanup deleting backup job logs <!-- card:rQtLSNAm -->
+      Seen 30 Dec from General (card ef0irKmX): the nightly 'Remove log files older than 7 days' removed ~/Library/Logs/storage-drive-copy.log (19 MB) and emptied ~/Library/Logs/photos-archive/. Weekly jobs lose their history, so nobody can tell whether they ran. Fix: keep logs of com.fred backup jobs, or a longer age for them (modules/logs.py).
 - [x] Open the MacMaid project tab and type "find what is using up the main disk right <!-- card:C4Ff2xHL -->
       - Next: Open the MacMaid project tab and type "find what is using up the main disk right now, without deleting anything" (I recommend this over another restart or deleting files, because the space has been swinging widely since today's restart and the cause is not known).
       - Why: The main disk is low again: it showed about 25 GB free at the start of this check and about 15 GB a few minutes later, against a 25 GB warning line; I could only look, so I changed nothing and did not find what is using the space.
